@@ -1,5 +1,6 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import { multiSortDirPattern, multiSortKeyPattern } from '../../common/multi-sort.util';
 
 const SORT_BY = ['title', 'authors', 'publicationYear', 'field', 'citedByCount'] as const;
 export type WorksSortBy = (typeof SORT_BY)[number];
@@ -53,11 +54,13 @@ export class WorksQueryDto {
   @IsBoolean()
   is_oa?: boolean;
 
+  // 200 was too low for the "rows per page" UI's 1000/"All" options —
+  // see WorksService.MAX_LIST_LIMIT, which this mirrors.
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(200)
+  @Max(10000)
   limit?: number;
 
   @IsOptional()
@@ -66,11 +69,17 @@ export class WorksQueryDto {
   @Min(0)
   offset?: number;
 
+  // Comma-separated for multi-column sort, e.g. "field,citedByCount" with
+  // sortDir "asc,desc" — positionally paired. Up to 4 keys.
   @IsOptional()
-  @IsIn(SORT_BY)
-  sortBy?: WorksSortBy;
+  @IsString()
+  @MaxLength(80)
+  @Matches(multiSortKeyPattern(SORT_BY))
+  sortBy?: string;
 
   @IsOptional()
-  @IsIn(['asc', 'desc'])
-  sortDir?: 'asc' | 'desc';
+  @IsString()
+  @MaxLength(40)
+  @Matches(multiSortDirPattern())
+  sortDir?: string;
 }

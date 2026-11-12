@@ -151,11 +151,21 @@ describe('AuthService', () => {
         expect.objectContaining({ expiresIn: '7d' }),
       );
     });
+
+    it('embeds the user’s current token version in the refresh payload', async () => {
+      service.revokeRefreshTokens('user-1'); // version is now 1
+      await service.issueTokens(makeUser());
+
+      expect(jwt.signAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ sub: 'user-1', type: 'refresh', v: 1 }),
+        expect.objectContaining({ expiresIn: '7d' }),
+      );
+    });
   });
 
   describe('refreshAccessToken', () => {
     it('issues a new access token for a valid refresh token', async () => {
-      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh' });
+      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 0 });
       users.findById.mockResolvedValue(makeUser());
 
       const token = await service.refreshAccessToken('a-refresh-jwt');
@@ -180,10 +190,45 @@ describe('AuthService', () => {
     });
 
     it('rejects a refresh token for a user that no longer exists', async () => {
-      jwt.verifyAsync.mockResolvedValue({ sub: 'deleted-user', type: 'refresh' });
+      jwt.verifyAsync.mockResolvedValue({ sub: 'deleted-user', type: 'refresh', v: 0 });
       users.findById.mockResolvedValue(null);
 
       await expect(service.refreshAccessToken('a-refresh-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('rejects a token issued under an older, revoked version', async () => {
+      service.revokeRefreshTokens('user-1'); // version is now 1
+      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 0 });
+
+      await expect(service.refreshAccessToken('a-stale-refresh-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('accepts a token issued under the current version after a revocation', async () => {
+      service.revokeRefreshTokens('user-1'); // version is now 1
+      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 1 });
+      users.findById.mockResolvedValue(makeUser());
+
+      await expect(service.refreshAccessToken('a-current-refresh-jwt')).resolves.toBe('signed-token');
+    });
+  });
+
+  describe('revokeByRefreshToken', () => {
+    it('revokes the token’s owner so a later refresh with the same token is rejected', async () => {
+      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 0 });
+
+      await service.revokeByRefreshToken('a-refresh-jwt');
+
+      await expect(service.refreshAccessToken('a-refresh-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('does nothing for a missing token (logout without a session must still succeed)', async () => {
+      await expect(service.revokeByRefreshToken(undefined)).resolves.toBeUndefined();
+    });
+
+    it('does nothing for an invalid/expired token instead of throwing', async () => {
+      jwt.verifyAsync.mockRejectedValue(new Error('jwt expired'));
+
+      await expect(service.revokeByRefreshToken('garbage')).resolves.toBeUndefined();
     });
   });
 
@@ -246,6 +291,19 @@ describe('AuthService', () => {
       expect(await bcrypt.compare('a-new-long-password', newHash)).toBe(true);
       expect(users.clearResetToken).toHaveBeenCalledWith('user-1');
       expect(user.email).toBe('person@example.com');
+    });
+
+    it('revokes outstanding refresh tokens for the account', async () => {
+      users.findByResetTokenHash.mockResolvedValue(
+        makeUser({ resetTokenExpiresAt: new Date(Date.now() + 60_000) }),
+      );
+      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 0 });
+
+      await service.resetPassword('a-raw-token', 'a-new-long-password');
+
+      await expect(service.refreshAccessToken('a-pre-reset-refresh-jwt')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
 
     it('rejects an unknown token', async () => {
@@ -363,6 +421,21 @@ describe('AuthService', () => {
       expect(users.updatePassword).toHaveBeenCalledWith('user-1', expect.any(String));
       const [, newHash] = users.updatePassword.mock.calls[0];
       expect(await bcrypt.compare('a-new-long-password', newHash)).toBe(true);
+    });
+
+    it('revokes outstanding refresh tokens when the password changes', async () => {
+      const passwordHash = await bcrypt.hash('old-password-123', 4);
+      users.findById.mockResolvedValue(makeUser({ passwordHash }));
+      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 0 });
+
+      await service.updateProfile('user-1', {
+        currentPassword: 'old-password-123',
+        newPassword: 'a-new-long-password',
+      });
+
+      await expect(service.refreshAccessToken('a-pre-change-refresh-jwt')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
 
     it('rejects a password change with a missing current password', async () => {

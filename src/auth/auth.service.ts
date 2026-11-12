@@ -20,6 +20,24 @@ const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
 export class AuthService {
   private readonly googleClient: OAuth2Client;
 
+  // Refresh-token revocation. Belongs on the `users` table, but that table's
+  // migrations live in insyx-database (never edited by this project) — a
+  // schema change needs a PR to Nikita, not something this repo can do on
+  // its own. In-memory instead: resets to 0 for everyone on a server
+  // restart, which re-validates any previously-revoked token — acceptable
+  // at thesis scale (same tradeoff already accepted for the response cache,
+  // see works.module.ts), revisit once the real column exists.
+  private readonly tokenVersions = new Map<string, number>();
+
+  private tokenVersion(userId: string): number {
+    return this.tokenVersions.get(userId) ?? 0;
+  }
+
+  /** Invalidates every refresh token issued to this user before now. */
+  revokeRefreshTokens(userId: string): void {
+    this.tokenVersions.set(userId, this.tokenVersion(userId) + 1);
+  }
+
   constructor(
     private readonly users: UsersService,
     private readonly jwt: JwtService,
@@ -75,6 +93,7 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
     await this.users.updatePassword(user.id, passwordHash);
     await this.users.clearResetToken(user.id);
+    this.revokeRefreshTokens(user.id);
 
     return { ...user, passwordHash };
   }
@@ -106,7 +125,7 @@ export class AuthService {
 
   async issueTokens(user: User): Promise<{ accessToken: string; refreshToken: string }> {
     const accessPayload: AccessTokenPayload = { sub: user.id, email: user.email, type: 'access' };
-    const refreshPayload: RefreshTokenPayload = { sub: user.id, type: 'refresh' };
+    const refreshPayload: RefreshTokenPayload = { sub: user.id, type: 'refresh', v: this.tokenVersion(user.id) };
 
     const [accessToken, refreshToken] = await Promise.all([
       this.jwt.signAsync(accessPayload, { expiresIn: ACCESS_TOKEN_TTL }),
@@ -116,7 +135,6 @@ export class AuthService {
     return { accessToken, refreshToken };
   }
 
-  // Stateless refresh, no revocation list — logout just clears cookies.
   async refreshAccessToken(refreshToken: string): Promise<string> {
     let payload: RefreshTokenPayload;
     try {
@@ -125,12 +143,25 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token');
     }
     if (payload.type !== 'refresh') throw new UnauthorizedException('Invalid refresh token');
+    if (payload.v !== this.tokenVersion(payload.sub)) throw new UnauthorizedException('Invalid refresh token');
 
     const user = await this.users.findById(payload.sub);
     if (!user) throw new UnauthorizedException('Invalid refresh token');
 
     const accessPayload: AccessTokenPayload = { sub: user.id, email: user.email, type: 'access' };
     return this.jwt.signAsync(accessPayload, { expiresIn: ACCESS_TOKEN_TTL });
+  }
+
+  // Best-effort: an invalid/missing/already-expired refresh token just means
+  // there's nothing to revoke — logout must still succeed either way.
+  async revokeByRefreshToken(refreshToken: string | undefined): Promise<void> {
+    if (!refreshToken) return;
+    try {
+      const payload = await this.jwt.verifyAsync<RefreshTokenPayload>(refreshToken);
+      this.revokeRefreshTokens(payload.sub);
+    } catch {
+      // Nothing to revoke.
+    }
   }
 
   async me(userId: string): Promise<AuthUserResponse> {
@@ -158,6 +189,7 @@ export class AuthService {
       }
       const passwordHash = await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS);
       await this.users.updatePassword(userId, passwordHash);
+      this.revokeRefreshTokens(userId);
     }
 
     await this.users.updateProfile(userId, { name: dto.name, email: dto.email, affiliation: dto.affiliation });

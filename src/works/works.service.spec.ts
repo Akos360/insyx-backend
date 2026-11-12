@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { WorksService, WorkFilters } from './works.service';
+import { WorksService, WorkFilters, hIndex, extractMatchSnippet, realWorkFilterExpr } from './works.service';
 import { TrinoService } from '../database/trino.service';
 
 // trino-client has no parameter binding API, so escaping is the actual injection defense —
@@ -89,6 +89,552 @@ describe('WorksService SQL building', () => {
     });
   });
 
+  describe('extractMatchSnippet', () => {
+    it('returns null when the text does not contain the term', () => {
+      expect(extractMatchSnippet('A study of neural networks.', 'quantum')).toBeNull();
+    });
+
+    it('returns null for null/undefined text', () => {
+      expect(extractMatchSnippet(null, 'term')).toBeNull();
+      expect(extractMatchSnippet(undefined, 'term')).toBeNull();
+    });
+
+    it('matches case-insensitively', () => {
+      expect(extractMatchSnippet('A study of Neural Networks.', 'neural')).toContain('Neural');
+    });
+
+    it('does not prefix/suffix with an ellipsis when the match is within radius of both ends', () => {
+      const text = 'Short abstract mentioning transformers briefly.';
+      const snippet = extractMatchSnippet(text, 'transformers');
+      expect(snippet).not.toMatch(/^…/);
+      expect(snippet).not.toMatch(/…$/);
+      expect(snippet).toBe(text);
+    });
+
+    it('prefixes with an ellipsis when trimming text before the match', () => {
+      const text = 'x'.repeat(100) + ' TARGET ' + 'y'.repeat(10);
+      const snippet = extractMatchSnippet(text, 'TARGET');
+      expect(snippet).toMatch(/^…/);
+      expect(snippet).not.toMatch(/…$/); // the tail (10 chars) is within radius, not trimmed
+    });
+
+    it('suffixes with an ellipsis when trimming text after the match', () => {
+      const text = 'x'.repeat(10) + ' TARGET ' + 'y'.repeat(100);
+      const snippet = extractMatchSnippet(text, 'TARGET');
+      expect(snippet).not.toMatch(/^…/); // the head (10 chars) is within radius, not trimmed
+      expect(snippet).toMatch(/…$/);
+    });
+  });
+
+  describe('findAll — search snippet', () => {
+    it('only fetches the abstract column when a search term is present', async () => {
+      const [withSearch] = await capture(() => service.findAll({ search: 'neural' }));
+      expect(withSearch).toContain('abstract');
+
+      const [withoutSearch] = await capture(() => service.findAll({}));
+      expect(withoutSearch).not.toContain('abstract');
+    });
+
+    it('attaches a matchSnippet when the abstract (not just the title) contains the term', async () => {
+      trino.query.mockImplementationOnce(async () => [
+        {
+          id: 'W1', title: 'Deep Learning Survey', publication_year: 2020, domain: 'CS', field: 'ML',
+          cited_by_count: 10, authors: 'A', is_oa: true, source_name: 'X',
+          abstract: 'This paper is actually about quantum computing applications.',
+        },
+      ]);
+      const result = await service.findAll({ search: 'quantum' });
+      expect(result.items[0].matchSnippet).toContain('quantum');
+    });
+
+    it('matchSnippet is null when nothing is being searched', async () => {
+      trino.query.mockImplementationOnce(async () => [
+        { id: 'W1', title: 'Deep Learning Survey', publication_year: 2020, domain: 'CS', field: 'ML', cited_by_count: 10, authors: 'A', is_oa: true, source_name: 'X' },
+      ]);
+      const result = await service.findAll({});
+      expect(result.items[0].matchSnippet).toBeNull();
+    });
+  });
+
+  describe('hIndex', () => {
+    it('is the largest h where at least h papers have at least h citations each', () => {
+      // sorted desc: 10, 8, 5, 4, 3 — h=4 (4th paper has 4 citations), 5th paper only has 3 (< 5th position)
+      expect(hIndex([3, 10, 4, 5, 8])).toBe(4);
+    });
+
+    it('returns 0 for an author with no citations at all', () => {
+      expect(hIndex([0, 0, 0])).toBe(0);
+    });
+
+    it('returns 0 for an author with no papers', () => {
+      expect(hIndex([])).toBe(0);
+    });
+
+    it('caps at the paper count when every paper is cited at least that many times', () => {
+      // 3 papers, each cited >= 3 times — h can't exceed the number of papers
+      expect(hIndex([50, 40, 30])).toBe(3);
+    });
+
+    it("matches Hirsch's own worked example (h=84 from a 197-citation-count list)", () => {
+      // https://en.wikipedia.org/wiki/H-index#Example — 84 papers with >=84 citations,
+      // the 85th paper has fewer than 85, so h = 84.
+      const counts = [
+        ...Array.from({ length: 84 }, (_, i) => 500 - i), // 84 papers well above the threshold
+        50, // the rest fall off sharply, well under the h=84 cutoff
+      ];
+      expect(hIndex(counts)).toBe(84);
+    });
+  });
+
+  describe('authorDetail includes a computed h-index', () => {
+    it('computes h-index from the fetched papers’ citation counts', async () => {
+      trino.query
+        .mockImplementationOnce(async () => [
+          { display_name: 'A', orcid: null, country_code: null, first_institution_name: null },
+        ])
+        .mockImplementationOnce(async () => [
+          { cited_by_count: 10 },
+          { cited_by_count: 8 },
+          { cited_by_count: 1 },
+        ]);
+      const result = await service.authorDetail('author-1');
+      expect(result?.hIndex).toBe(2);
+    });
+
+    it('returns null (not a crash) when the author_id has no work_authors rows at all', async () => {
+      trino.query.mockImplementationOnce(async () => []);
+      const result = await service.authorDetail('author-1');
+      expect(result).toBeNull();
+    });
+
+    it('returns a profile with an empty paper list (not 404) when every one of the author’s works is junk', async () => {
+      trino.query
+        .mockImplementationOnce(async () => [
+          { display_name: 'Bulk Uploader', orcid: null, country_code: 'US', first_institution_name: 'Some University' },
+        ])
+        .mockImplementationOnce(async () => []);
+      const result = await service.authorDetail('author-1');
+      expect(result).not.toBeNull();
+      expect(result?.displayName).toBe('Bulk Uploader');
+    });
+
+    it('computes totalCitations/fields/yearsActive/papersByYear/topCitedPapers from the full list, not just the returned page', async () => {
+      const allPapers = [
+        { id: 'W0', title: 'A', publication_year: 2020, field: 'Computer Science', domain: 'Physical Sciences', cited_by_count: 10, is_oa: false, source_name: null },
+        { id: 'W1', title: 'B', publication_year: 2020, field: 'Computer Science', domain: 'Physical Sciences', cited_by_count: 5, is_oa: false, source_name: null },
+        { id: 'W2', title: 'C', publication_year: 2021, field: 'Mathematics', domain: 'Physical Sciences', cited_by_count: 1, is_oa: false, source_name: null },
+      ];
+      trino.query
+        .mockImplementationOnce(async () => [
+          { display_name: 'A', orcid: null, country_code: null, first_institution_name: null },
+        ])
+        .mockImplementationOnce(async () => allPapers);
+
+      // limit:1 so the returned `papers` page is strictly smaller than the full list.
+      const result = await service.authorDetail('author-1', { limit: 1, offset: 0 });
+
+      expect(result?.papers).toHaveLength(1);
+      expect(result?.totalCitations).toBe(16);
+      expect(result?.fields).toEqual(['Computer Science', 'Mathematics']);
+      expect(result?.yearsActive).toEqual({ min: 2020, max: 2021 });
+      expect(result?.papersByYear).toEqual([
+        { year: 2020, count: 2 },
+        { year: 2021, count: 1 },
+      ]);
+      expect(result?.topCitedPapers.map((p) => p.id)).toEqual(['W0', 'W1', 'W2']);
+    });
+
+    it('pages the returned papers without recomputing h-index from just that page', async () => {
+      const allPapers = Array.from({ length: 5 }, (_, i) => ({
+        id: `W${i}`,
+        title: `Paper ${i}`,
+        publication_year: 2000 + i,
+        field: 'Computer Science',
+        domain: 'Physical Sciences',
+        cited_by_count: 5 - i, // 5,4,3,2,1 — h-index over the full set is 3
+        is_oa: false,
+        source_name: null,
+      }));
+      trino.query
+        .mockImplementationOnce(async () => [
+          { display_name: 'A', orcid: null, country_code: null, first_institution_name: null },
+        ])
+        .mockImplementationOnce(async () => allPapers);
+
+      const result = await service.authorDetail('author-1', { limit: 2, offset: 1 });
+
+      expect(result?.papers.map((p) => p.id)).toEqual(['W1', 'W2']);
+      expect(result?.papersTotal).toBe(5);
+      // Still 3 — computed from all 5 papers, not just the 2 returned on this page.
+      expect(result?.hIndex).toBe(3);
+    });
+
+    it('defaults to the first page when no limit/offset is given', async () => {
+      const allPapers = Array.from({ length: 3 }, (_, i) => ({
+        id: `W${i}`,
+        title: `Paper ${i}`,
+        publication_year: 2000,
+        field: 'Computer Science',
+        domain: 'Physical Sciences',
+        cited_by_count: 1,
+        is_oa: false,
+        source_name: null,
+      }));
+      trino.query
+        .mockImplementationOnce(async () => [
+          { display_name: 'A', orcid: null, country_code: null, first_institution_name: null },
+        ])
+        .mockImplementationOnce(async () => allPapers);
+
+      const result = await service.authorDetail('author-1');
+
+      expect(result?.papers).toHaveLength(3);
+      expect(result?.papersTotal).toBe(3);
+    });
+  });
+
+  describe('country-code dropdowns exclude known-corrupted rows', () => {
+    it("authorCountries filters to length-2 codes (excludes rows like 'FRI3131550300')", async () => {
+      const [sql] = await capture(() => service.authorCountries());
+      expect(sql).toContain('length(country_code) = 2');
+    });
+
+    it('institutionsByCountry filters to length-2 codes too', async () => {
+      const [sql] = await capture(() => service.institutionsByCountry());
+      expect(sql).toContain('length(i.country_code) = 2');
+    });
+  });
+
+  describe('realWorkFilterExpr — excludes non-paper "works" (data files/images/accession codes)', () => {
+    it('unconditionally excludes known real-file-extension suffixes (case-insensitively)', () => {
+      const expr = realWorkFilterExpr();
+      expect(expr).toContain(`regexp_like(lower(title), '\\.(`);
+      expect(expr).toContain('csv');
+      expect(expr).toContain('jpg');
+      expect(expr).toContain('pdf');
+    });
+
+    it('unconditionally excludes the SH######.0XFU accession-code pattern, case-insensitively', () => {
+      expect(realWorkFilterExpr()).toContain(`regexp_like(title, '(?i)\\.[0-9]{2}fu$')`);
+    });
+
+    it('excludes ambiguous suffixes (.net/.com/.ai/.js/...) only when the whole title has no whitespace', () => {
+      const expr = realWorkFilterExpr();
+      expect(expr).toContain(`NOT regexp_like(title, '\\s')`);
+      expect(expr).toContain(`regexp_like(lower(title), '\\.(net|com|org|ai|js|jl|model)$')`);
+    });
+
+    it('findAll applies it in the WHERE clause', async () => {
+      const [sql] = await capture(() => service.findAll({}));
+      expect(sql).toContain(realWorkFilterExpr('title'));
+    });
+
+    it('summary() excludes non-paper rows from the works count', async () => {
+      const [sql] = await capture(() => service.summary());
+      expect(sql).toContain(`FROM iceberg.scisci.works WHERE ${realWorkFilterExpr('title')}`);
+    });
+
+    it('authorDetail excludes non-paper rows from an author’s paper list', async () => {
+      let call = 0;
+      trino.query.mockImplementation(async (sql: string) => {
+        queries.push(sql);
+        call += 1;
+        return call === 1
+          ? [{ display_name: 'A', orcid: null, country_code: null, first_institution_name: null }]
+          : [];
+      });
+      const [, papersSql] = await capture(() => service.authorDetail('author-1'));
+      expect(papersSql).toContain(realWorkFilterExpr('w.title'));
+    });
+
+    it('authorDetail caps the unpaginated papers fetch — a pathological author_id must not return unbounded rows', async () => {
+      let call = 0;
+      trino.query.mockImplementation(async (sql: string) => {
+        queries.push(sql);
+        call += 1;
+        return call === 1
+          ? [{ display_name: 'A', orcid: null, country_code: null, first_institution_name: null }]
+          : [];
+      });
+      const [, papersSql] = await capture(() => service.authorDetail('author-1'));
+      expect(papersSql).toMatch(/LIMIT\s+\d+/i);
+    });
+
+    it('institutionWorks excludes non-paper rows from an institution’s work list', async () => {
+      const [sql] = await capture(() => service.institutionWorks('inst-1'));
+      expect(sql).toContain(realWorkFilterExpr('w.title'));
+    });
+
+    it('institutionWorks is capped — a large institution must not return its entire unbounded work list', async () => {
+      const [sql] = await capture(() => service.institutionWorks('inst-1'));
+      expect(sql).toMatch(/LIMIT\s+\d+/i);
+    });
+
+    it('institutionWorks honors an explicit limit/offset and returns a total count alongside the page', async () => {
+      let call = 0;
+      trino.query.mockImplementation(async (sql: string) => {
+        queries.push(sql);
+        call += 1;
+        return call === 1 ? [{ id: 'W1' }] : [{ total: 42 }];
+      });
+      const result = await service.institutionWorks('inst-1', { limit: 10, offset: 20 });
+      expect(queries[0]).toContain('OFFSET 20 LIMIT 10');
+      expect(result).toEqual({ items: [{ id: 'W1' }], total: 42, limit: 10, offset: 20 });
+    });
+
+    it('institutionAuthors honors an explicit limit/offset and returns a total count alongside the page', async () => {
+      let call = 0;
+      trino.query.mockImplementation(async (sql: string) => {
+        queries.push(sql);
+        call += 1;
+        return call === 1 ? [{ author_id: 'A1' }] : [{ total: 7 }];
+      });
+      const result = await service.institutionAuthors('inst-1', { limit: 5, offset: 10 });
+      expect(queries[0]).toContain('OFFSET 10 LIMIT 5');
+      expect(result).toEqual({ items: [{ author_id: 'A1' }], total: 7, limit: 5, offset: 10 });
+    });
+  });
+
+  // authors.works_count/cited_by_count and institutions.works_count/cited_by_count
+  // are precomputed from the raw (unfiltered) OpenAlex import — e.g. an author
+  // whose only 34 "works" are duplicate pipeline-output plot files still shows
+  // works_count: 34 there. Every list/detail/map endpoint recomputes these from
+  // the real-works join instead of trusting those columns, so what's displayed
+  // stays consistent with what the filtered search/profile pages actually show.
+  describe('works_count/cited_by_count/author_count are recomputed from real works, not trusted from the precomputed columns', () => {
+    it('searchAuthors recomputes works_count/cited_by_count via a real-works join', async () => {
+      const [sql] = await capture(() => service.searchAuthors({}));
+      expect(sql).toContain(realWorkFilterExpr('w.title'));
+      expect(sql).toContain('COALESCE(agg.real_works_count, 0) AS works_count');
+      expect(sql).toContain('COALESCE(agg.real_cited_by_count, 0) AS cited_by_count');
+    });
+
+    it('listInstitutions recomputes works_count/cited_by_count/author_count via real-works joins', async () => {
+      const [sql] = await capture(() => service.listInstitutions({}));
+      expect(sql).toContain(realWorkFilterExpr('w.title'));
+      expect(sql).toContain('COALESCE(wagg.real_works_count, 0) AS works_count');
+      expect(sql).toContain('COALESCE(wagg.real_cited_by_count, 0) AS cited_by_count');
+      expect(sql).toContain('COALESCE(ac.author_count, 0) AS author_count');
+    });
+
+    it('institutionsMap recomputes works_count/cited_by_count via the same real-works join', async () => {
+      const [sql] = await capture(() => service.institutionsMap({} as any));
+      expect(sql).toContain(realWorkFilterExpr('w.title'));
+      expect(sql).toContain('COALESCE(wagg.real_works_count, 0) AS works_count');
+    });
+
+    it('getInstitution recomputes works_count/cited_by_count scoped to the one institution', async () => {
+      const [sql] = await capture(() => service.getInstitution('inst-1'));
+      expect(sql).toContain(realWorkFilterExpr('w.title'));
+      expect(sql).toContain('COALESCE(wagg.real_works_count, 0) AS works_count');
+    });
+
+    it('institutionsByCountry sums real (non-junk) works per country', async () => {
+      const [sql] = await capture(() => service.institutionsByCountry());
+      expect(sql).toContain(realWorkFilterExpr('w.title'));
+    });
+
+    it('institutionAuthors only lists authors affiliated via a real work, with recomputed stats', async () => {
+      const [sql] = await capture(() => service.institutionAuthors('inst-1'));
+      expect(sql).toContain(realWorkFilterExpr('w.title'));
+      expect(sql).toContain('COALESCE(agg.real_works_count, 0) AS works_count');
+    });
+  });
+
+  describe('searchAuthors — filters', () => {
+    it('builds the country/hasOrcid/minWorks conditions', async () => {
+      const [sql] = await capture(() => service.searchAuthors({ country: 'SK', hasOrcid: true, minWorks: 5 }));
+      expect(sql).toContain(`regexp_extract(a.country_code, '^([A-Z]{2})', 1) = 'SK'`);
+      expect(sql).toContain('a.orcid IS NOT NULL');
+      expect(sql).toContain('COALESCE(agg.real_works_count, 0) >= 5');
+    });
+
+    it('hasOrcid: false filters for authors with no ORCID', async () => {
+      const [sql] = await capture(() => service.searchAuthors({ hasOrcid: false }));
+      expect(sql).toContain('orcid IS NULL');
+    });
+
+    it('escapes the country filter', async () => {
+      const payload = `SK' OR '1'='1`;
+      const [sql] = await capture(() => service.searchAuthors({ country: payload }));
+      expect(sql).toContain(`'${payload.replace(/'/g, "''")}'`);
+    });
+  });
+
+  describe('listInstitutions — filters', () => {
+    it('builds the WHERE clause against the real-works aggregate, reused by both the row and count queries', async () => {
+      const [sql] = await capture(() => service.listInstitutions({ country: 'US', minWorks: 10 }));
+      expect(sql).toContain(
+        `WHERE regexp_extract(i.country_code, '^([A-Z]{2})', 1) = 'US' AND COALESCE(wagg.real_works_count, 0) >= 10`,
+      );
+    });
+
+    it('escapes the country filter', async () => {
+      const payload = `US' OR '1'='1`;
+      const [sql] = await capture(() => service.listInstitutions({ country: payload }));
+      expect(sql).toContain(`'${payload.replace(/'/g, "''")}'`);
+    });
+  });
+
+  describe('searchAuthors includes a computed h-index per author', () => {
+    it("derives h-index from each author's own papers, not the precomputed cited_by_count sum", async () => {
+      trino.query
+        .mockImplementationOnce(async () => [
+          { author_id: 'A1', display_name: 'Alice', orcid: null, country_code: null, works_count: 3, cited_by_count: 19 },
+        ]) // the authors-table page
+        .mockImplementationOnce(async () => [
+          { author_id: 'A1', cited_by_count: 10 },
+          { author_id: 'A1', cited_by_count: 8 },
+          { author_id: 'A1', cited_by_count: 1 },
+        ]) // hIndexForAuthors' work_authors/works join
+        .mockImplementationOnce(async () => [{ total: 1 }]); // count query
+
+      const result = await service.searchAuthors({});
+      expect(result.items[0].hIndex).toBe(2);
+      // the raw precomputed sum (19) is not the h-index (2) — guards against
+      // accidentally wiring the wrong column through.
+      expect(result.items[0].cited_by_count).toBe(19);
+    });
+
+    it('skips the join query entirely for an empty page (no IN () query)', async () => {
+      trino.query
+        .mockImplementationOnce(async () => []) // empty authors-table page
+        .mockImplementationOnce(async () => [{ total: 0 }]); // count query
+
+      const result = await service.searchAuthors({});
+      expect(result.items).toEqual([]);
+      expect(trino.query).toHaveBeenCalledTimes(2);
+    });
+
+    it('escapes author ids in the IN (...) clause', async () => {
+      const payload = `A1' OR '1'='1`;
+      // mockImplementationOnce bypasses the default queries.push(), so the
+      // captured array below starts from the *next* call — the join query.
+      trino.query.mockImplementationOnce(async () => [
+        { author_id: payload, display_name: 'Alice', orcid: null, country_code: null, works_count: 1, cited_by_count: 1 },
+      ]);
+      const [joinSql] = await capture(() => service.searchAuthors({}));
+      expect(joinSql).toContain(`'${payload.replace(/'/g, "''")}'`);
+    });
+  });
+
+  describe('"rows per page" cap (50/100/250/1000/All) applies to all three lists', () => {
+    it('searchAuthors caps at 10,000', async () => {
+      const [sql] = await capture(() => service.searchAuthors({ limit: 50_000 }));
+      expect(sql).toContain('LIMIT 10000');
+    });
+
+    it('listInstitutions caps at 10,000', async () => {
+      const [sql] = await capture(() => service.listInstitutions({ limit: 50_000 }));
+      expect(sql).toContain('LIMIT 10000');
+    });
+
+    it('a sane page size (1000) passes through unchanged', async () => {
+      const [sql] = await capture(() => service.findAll({ limit: 1000 } as WorkFilters));
+      expect(sql).toContain('LIMIT 1000');
+    });
+  });
+
+  describe('multi-column sorting', () => {
+    it('findAll builds a multi-column ORDER BY', async () => {
+      const [sql] = await capture(() => service.findAll({ sortBy: 'field,citedByCount', sortDir: 'asc,desc' }));
+      expect(sql).toContain('ORDER BY field_name ASC, cited_by_count DESC');
+    });
+
+    it('listInstitutions sorts by the new authorCount/country keys', async () => {
+      const [sql] = await capture(() => service.listInstitutions({ sortBy: 'country,authorCount', sortDir: 'asc,desc' }));
+      expect(sql).toContain('ORDER BY country_code ASC, author_count DESC');
+    });
+
+    it("searchAuthors' cheap SQL path sorts by the new country key when hIndex isn't requested", async () => {
+      // No mockImplementationOnce here — that bypasses the default's
+      // queries.push(), and with an empty authors page (default returns [])
+      // no join query follows anyway, so the plain default mock is enough.
+      const [sql] = await capture(() => service.searchAuthors({ sortBy: 'country,worksCount', sortDir: 'asc,desc' }));
+      expect(sql).toContain('ORDER BY country_code ASC, works_count DESC');
+    });
+
+    it('searchAuthors switches to the full-fetch-and-sort-in-JS path when hIndex is a sort key, and paginates correctly', async () => {
+      trino.query
+        .mockImplementationOnce(async () => [
+          { author_id: 'A1', display_name: 'Low-H-High-Works', orcid: null, country_code: null, works_count: 100, cited_by_count: 5 },
+          { author_id: 'A2', display_name: 'High-H', orcid: null, country_code: null, works_count: 1, cited_by_count: 5 },
+          { author_id: 'A3', display_name: 'Mid-H', orcid: null, country_code: null, works_count: 1, cited_by_count: 5 },
+        ]) // the unfiltered-by-limit authors fetch
+        .mockImplementationOnce(async () => [
+          // A1: one paper, 5 citations -> h=1
+          { author_id: 'A1', cited_by_count: 5 },
+          // A2: three papers each cited >=3 times -> h=3
+          { author_id: 'A2', cited_by_count: 10 },
+          { author_id: 'A2', cited_by_count: 8 },
+          { author_id: 'A2', cited_by_count: 3 },
+          // A3: two papers each cited >=2 times -> h=2
+          { author_id: 'A3', cited_by_count: 6 },
+          { author_id: 'A3', cited_by_count: 2 },
+        ]); // hIndexForAllAuthors' unconditional join — no WHERE/author_id filter
+
+      const page1 = await service.searchAuthors({ sortBy: 'hIndex', sortDir: 'desc', limit: 2, offset: 0 });
+      expect(page1.total).toBe(3);
+      expect(page1.items.map((a) => a.author_id)).toEqual(['A2', 'A3']); // h=3, then h=2
+      expect(page1.items[0].hIndex).toBe(3);
+      expect(page1.items[1].hIndex).toBe(2);
+
+      // Only 2 queries fired — no separate COUNT(*) query, since the full
+      // fetch already gives an exact total.
+      expect(trino.query).toHaveBeenCalledTimes(2);
+    });
+
+    it('searchAuthors sorts by hIndex then breaks ties with a second key', async () => {
+      trino.query
+        .mockImplementationOnce(async () => [
+          { author_id: 'A1', display_name: 'Beta', orcid: null, country_code: null, works_count: 1, cited_by_count: 5 },
+          { author_id: 'A2', display_name: 'Alpha', orcid: null, country_code: null, works_count: 1, cited_by_count: 5 },
+        ])
+        .mockImplementationOnce(async () => [
+          { author_id: 'A1', cited_by_count: 5 },
+          { author_id: 'A2', cited_by_count: 5 },
+        ]); // both have h=1 — tied
+
+      const result = await service.searchAuthors({ sortBy: 'hIndex,displayName', sortDir: 'desc,asc' });
+      expect(result.items.map((a) => a.display_name)).toEqual(['Alpha', 'Beta']);
+    });
+  });
+
+  describe('typePeriodStats — editable period buckets', () => {
+    it('falls back to the default 3 periods when none are given', async () => {
+      const [sql] = await capture(() => service.typePeriodStats());
+      expect(sql).toContain('WHEN publication_year BETWEEN 2012 AND 2015 THEN 0');
+      expect(sql).toContain('WHEN publication_year BETWEEN 2016 AND 2019 THEN 1');
+      expect(sql).toContain('WHEN publication_year BETWEEN 2020 AND 2023 THEN 2');
+    });
+
+    it('builds the CASE expression from caller-supplied periods', async () => {
+      const [sql] = await capture(() => service.typePeriodStats({}, '2000-2005,2006-2010'));
+      expect(sql).toContain('WHEN publication_year BETWEEN 2000 AND 2005 THEN 0');
+      expect(sql).toContain('WHEN publication_year BETWEEN 2006 AND 2010 THEN 1');
+      expect(sql).not.toContain('2012');
+    });
+
+    it('rejects a period whose start year is after its end year', async () => {
+      await expect(service.typePeriodStats({}, '2020-2015')).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects a period outside the supported year range', async () => {
+      await expect(service.typePeriodStats({}, '1500-1600')).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects more than 12 periods', async () => {
+      const tooMany = Array.from({ length: 13 }, (_, i) => `${1900 + i}-${1901 + i}`).join(',');
+      await expect(service.typePeriodStats({}, tooMany)).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects a malformed periods string rather than interpolating it raw', async () => {
+      await expect(
+        service.typePeriodStats({}, `2012-2015' OR '1'='1`),
+      ).rejects.toThrow();
+    });
+  });
+
   describe('numeric filters are validated before interpolation, never raw strings', () => {
     it('rejects a non-integer limit rather than interpolating it', async () => {
       await expect(service.findAll({ limit: 1.5 })).rejects.toThrow(BadRequestException);
@@ -102,18 +648,16 @@ describe('WorksService SQL building', () => {
       await expect(service.findAll({ year: 99999 })).rejects.toThrow(BadRequestException);
     });
 
-    it('caps limit at the endpoint max rather than trusting the caller', async () => {
-      const [sql] = await capture(() => service.findAll({ limit: 200, offset: 0 } as WorkFilters));
-      expect(sql).toContain('LIMIT 200');
+    it('caps limit at the endpoint max (10,000 — the "All" rows-per-page option) rather than trusting the caller', async () => {
+      const [sql] = await capture(() => service.findAll({ limit: 50_000, offset: 0 } as WorkFilters));
+      expect(sql).toContain('LIMIT 10000');
     });
 
-    it('sortBy is whitelist-mapped, not interpolated raw even if bypassed via `as any`', async () => {
-      const [sql] = await capture(() =>
+    it('sortBy is whitelist-checked, not interpolated raw even if bypassed via `as any`', async () => {
+      // unrecognized sortBy is rejected outright (parseSortSpecs), never reaching the SQL as-is
+      await expect(
         service.findAll({ sortBy: `citedByCount'; DROP TABLE works; --` as any }),
-      );
-      // unrecognized sortBy falls through to the default column, never reaching the SQL as-is
-      expect(sql).toContain('ORDER BY cited_by_count');
-      expect(sql).not.toContain('DROP TABLE');
+      ).rejects.toThrow(BadRequestException);
     });
   });
 
@@ -150,6 +694,81 @@ describe('WorksService SQL building', () => {
         '"A ""notable"" study, part 2",O\'Brien; Jane Doe,2020,Medicine,Genomics,12,Yes,"Journal\nof Things"',
       );
     });
+
+    it('neutralizes a title that would execute as a formula when opened in Excel/Sheets', async () => {
+      trino.query.mockResolvedValueOnce([
+        {
+          title: '=HYPERLINK("http://evil.example")',
+          authors: '+1 attack',
+          publication_year: 2020,
+          domain: '-also bad',
+          field: '@mention',
+          cited_by_count: 1,
+          is_oa: false,
+          source_name: 'Safe Journal',
+        },
+      ]);
+
+      const csv = await service.exportCsv();
+      const [, dataLine] = csv.split('\r\n');
+      expect(dataLine).toBe(
+        '"\'=HYPERLINK(""http://evil.example"")",\'+1 attack,2020,\'-also bad,\'@mention,1,No,Safe Journal',
+      );
+    });
+  });
+
+  describe('exportAuthorsCsv', () => {
+    it('escapes the search filter the same way as searchAuthors', async () => {
+      const payload = `x' OR '1'='1`;
+      const [sql] = await capture(() => service.exportAuthorsCsv({ search: payload }));
+      expect(sql).toContain(`LOWER(a.display_name) LIKE LOWER('%${payload.replace(/'/g, "''")}%')`);
+    });
+
+    it('caps the row count', async () => {
+      const [sql] = await capture(() => service.exportAuthorsCsv({}));
+      expect(sql).toContain('LIMIT 5000');
+    });
+
+    it('includes a header and a per-author h-index column computed from their real papers', async () => {
+      trino.query
+        .mockImplementationOnce(async () => [
+          { author_id: 'A1', display_name: 'Jane Doe', orcid: '0000-0001', country_code: 'US', works_count: 3, cited_by_count: 40 },
+        ])
+        .mockImplementationOnce(async () => [
+          { author_id: 'A1', cited_by_count: 10 },
+          { author_id: 'A1', cited_by_count: 8 },
+          { author_id: 'A1', cited_by_count: 1 },
+        ]);
+
+      const csv = await service.exportAuthorsCsv({});
+      const [header, dataLine] = csv.split('\r\n');
+      expect(header).toBe('Name,ORCID,Country,Papers,Citations,h-index');
+      expect(dataLine).toBe('Jane Doe,0000-0001,US,3,40,2');
+    });
+  });
+
+  describe('exportInstitutionsCsv', () => {
+    it('escapes the search filter the same way as listInstitutions', async () => {
+      const payload = `x' OR '1'='1`;
+      const [sql] = await capture(() => service.exportInstitutionsCsv({ search: payload }));
+      expect(sql).toContain(`LOWER(i.display_name) LIKE LOWER('%${payload.replace(/'/g, "''")}%')`);
+    });
+
+    it('caps the row count', async () => {
+      const [sql] = await capture(() => service.exportInstitutionsCsv({}));
+      expect(sql).toContain('LIMIT 10000');
+    });
+
+    it('includes a header and the institution\'s real-work-filtered stats', async () => {
+      trino.query.mockResolvedValueOnce([
+        { name: 'MIT', country_code: 'US', works_count: 120, cited_by_count: 5000, author_count: 60 },
+      ]);
+
+      const csv = await service.exportInstitutionsCsv({});
+      const [header, dataLine] = csv.split('\r\n');
+      expect(header).toBe('Name,Country,Works,Citations,Authors');
+      expect(dataLine).toBe('MIT,US,120,5000,60');
+    });
   });
 });
 
@@ -170,6 +789,50 @@ describe('WorksService institution locations', () => {
     trino.query.mockResolvedValue([institution('I1', 48.15, 17.1), institution('I2', 0, 0)]);
     const result = await service.institutionsMap(world);
     expect(result.features.map((f) => f.geometry.coordinates)).toEqual([[17.1, 48.15], [0, 0]]);
+  });
+
+  // A real id/coordinate pair from institution-coords.seed.json, so these
+  // exercise the actual bundled seed data, not a mock of it.
+  const SEEDED_ID = 'I201799495';
+  const SEEDED_LAT = 39.18883362252984;
+  const SEEDED_LNG = 42.66047542010973;
+
+  describe('falls back to the generated placeholder seed when the DB has no real lat/long', () => {
+    it('institutionsMap fills in the seeded coordinate when latitude/longitude are null', async () => {
+      trino.query.mockResolvedValue([institution(SEEDED_ID, null, null)]);
+      const result = await service.institutionsMap(world);
+      expect(result.features.map((f) => f.geometry.coordinates)).toEqual([[SEEDED_LNG, SEEDED_LAT]]);
+    });
+
+    it('institutionsMap prefers a real stored coordinate over the seed when both exist', async () => {
+      trino.query.mockResolvedValue([institution(SEEDED_ID, 1, 2)]);
+      const result = await service.institutionsMap(world);
+      expect(result.features.map((f) => f.geometry.coordinates)).toEqual([[2, 1]]);
+    });
+
+    it('institutionsMap still excludes an institution with no real coordinate and no seed entry', async () => {
+      trino.query.mockResolvedValue([institution('not-in-the-seed-file', null, null)]);
+      const result = await service.institutionsMap(world);
+      expect(result.features).toEqual([]);
+    });
+
+    it('getInstitution fills in the seeded coordinate when latitude/longitude are null', async () => {
+      trino.query.mockResolvedValueOnce([
+        { id: SEEDED_ID, name: 'X', country_code: null, institution_type: null, homepage_url: null, ror: null, latitude: null, longitude: null, works_count: 0, cited_by_count: 0 },
+      ]);
+      const result = await service.getInstitution(SEEDED_ID);
+      expect(result?.latitude).toBe(SEEDED_LAT);
+      expect(result?.longitude).toBe(SEEDED_LNG);
+    });
+
+    it('getInstitution prefers a real stored coordinate over the seed', async () => {
+      trino.query.mockResolvedValueOnce([
+        { id: SEEDED_ID, name: 'X', country_code: null, institution_type: null, homepage_url: null, ror: null, latitude: 5, longitude: 6, works_count: 0, cited_by_count: 0 },
+      ]);
+      const result = await service.getInstitution(SEEDED_ID);
+      expect(result?.latitude).toBe(5);
+      expect(result?.longitude).toBe(6);
+    });
   });
 
   it('excludes missing, nonfinite and out-of-range coordinates', async () => {

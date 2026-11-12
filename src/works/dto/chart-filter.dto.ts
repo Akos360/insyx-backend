@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 
 function toBoolean({ value }: { value: unknown }): boolean | undefined {
   if (value === undefined) return undefined;
@@ -36,6 +36,15 @@ export class ChartFilterDto {
   @Transform(toBoolean)
   @IsBoolean()
   is_oa?: boolean;
+
+  // "YYYY-YYYY,YYYY-YYYY,..." — custom period buckets for the type-period
+  // chart (see WorksService.typePeriodStats). Shape is checked here; ascending
+  // order, year bounds, and the 12-range cap are checked in the service.
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  @Matches(/^\d{4}-\d{4}(,\d{4}-\d{4}){0,11}$/)
+  periods?: string;
 }
 
 export class ScatterQueryDto extends ChartFilterDto {

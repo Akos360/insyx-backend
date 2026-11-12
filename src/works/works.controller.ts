@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, Res } from '@nestjs/common';
+import { Controller, Get, Param, Query, Res, UseInterceptors } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { WorksService } from './works.service';
@@ -8,9 +8,17 @@ import { AuthorsQueryDto } from './dto/authors-query.dto';
 import { InstitutionsQueryDto } from './dto/institutions-query.dto';
 import { MapQueryDto } from './dto/map-query.dto';
 import { SearchQueryDto } from './dto/search-query.dto';
+import { PaginationQueryDto } from './dto/pagination-query.dto';
+import { WorksCacheInterceptor } from './works-cache.interceptor';
 
+// Applied controller-wide: every route here is a read-only GET against the
+// Trino lakehouse, safe to cache. WorksCacheInterceptor itself excludes
+// /works/health (must reflect the live connection) and /works/export (a
+// streamed CSV via @Res(), which bypasses the interceptor's response
+// capture) — see works-cache.interceptor.ts.
 @ApiTags('works (lakehouse)')
 @Controller('works')
+@UseInterceptors(WorksCacheInterceptor)
 export class WorksController {
   constructor(private readonly works: WorksService) {}
 
@@ -77,28 +85,44 @@ export class WorksController {
   }
 
   @Get('stats/by-year')
+  @ApiOperation({ summary: 'Paper and citation counts by publication year' })
   statsByYear(@Query() q: ChartFilterDto) {
     return this.works.statsByYear(q);
   }
 
   @Get('stats/by-field')
+  @ApiOperation({ summary: 'Paper counts by field' })
   statsByField(@Query() q: ChartFilterDto) {
     return this.works.statsByField(q);
   }
 
+  @Get('stats/by-type')
+  @ApiOperation({ summary: 'Paper counts by publication type (article/dataset/preprint/...)' })
+  statsByType(@Query() q: ChartFilterDto) {
+    return this.works.statsByType(q);
+  }
+
   @Get('stats/scatter')
+  @ApiOperation({ summary: 'A random sample of works (year vs. citations) for the scatter chart' })
   scatterSample(@Query() q: ScatterQueryDto) {
     return this.works.scatterSample(q, q.limit);
   }
 
-  @Get('stats/field-period')
-  fieldPeriodStats(@Query() q: ChartFilterDto) {
-    return this.works.fieldPeriodStats(q);
+  @Get('stats/type-period')
+  @ApiOperation({ summary: 'Paper counts by publication type and time period' })
+  typePeriodStats(@Query() q: ChartFilterDto) {
+    return this.works.typePeriodStats(q, q.periods);
   }
 
   @Get('stats/oa-ratio')
   oaRatio(@Query() q: ChartFilterDto) {
     return this.works.oaRatioByYear(q);
+  }
+
+  @Get('stats/apc')
+  @ApiOperation({ summary: 'Average APC and open-access ratio by publisher' })
+  apcByPublisher(@Query() q: ChartFilterDto) {
+    return this.works.apcByPublisher(q);
   }
 
   // Must come before the generic :id route below, or Nest matches "authors" as a work id.
@@ -107,6 +131,9 @@ export class WorksController {
   searchAuthors(@Query() q: AuthorsQueryDto) {
     return this.works.searchAuthors({
       search: q.search,
+      country: q.country,
+      hasOrcid: q.hasOrcid,
+      minWorks: q.minWorks,
       limit: q.limit ?? 50,
       offset: q.offset ?? 0,
       sortBy: q.sortBy,
@@ -114,9 +141,34 @@ export class WorksController {
     });
   }
 
+  // Must come before authors/:authorId below, or Nest matches "countries" as an authorId.
+  @Get('authors/countries')
+  @ApiOperation({ summary: 'Distinct author country codes, for populating a filter dropdown' })
+  authorCountries() {
+    return this.works.authorCountries();
+  }
+
+  // Must come before authors/:authorId below, same reasoning as authors/countries.
+  @Get('authors/export')
+  @ApiOperation({ summary: 'Export the current filtered/sorted author search as CSV' })
+  async exportAuthorsCsv(@Query() q: AuthorsQueryDto, @Res() res: Response) {
+    const csv = await this.works.exportAuthorsCsv({
+      search: q.search,
+      country: q.country,
+      hasOrcid: q.hasOrcid,
+      minWorks: q.minWorks,
+      sortBy: q.sortBy,
+      sortDir: q.sortDir,
+    });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="insyx-authors-export.csv"');
+    res.send(csv);
+  }
+
   @Get('authors/:authorId')
-  authorDetail(@Param('authorId') authorId: string) {
-    return this.works.authorDetail(authorId);
+  @ApiOperation({ summary: 'Single author profile, with h-index and a page of their papers' })
+  authorDetail(@Param('authorId') authorId: string, @Query() q: PaginationQueryDto) {
+    return this.works.authorDetail(authorId, { limit: q.limit, offset: q.offset });
   }
 
   @Get('institutions/map')
@@ -132,6 +184,7 @@ export class WorksController {
   }
 
   @Get('institutions/search')
+  @ApiOperation({ summary: 'Quick institution name search, for the globe panel/search bar' })
   searchInstitutions(@Query() q: SearchQueryDto) {
     return this.works.searchInstitutions(q.q ?? '');
   }
@@ -142,12 +195,31 @@ export class WorksController {
     return this.works.institutionsByCountry();
   }
 
+  // Must come before the generic institutions/:id route below, same reasoning
+  // as institutions/map and institutions/search above.
+  @Get('institutions/export')
+  @ApiOperation({ summary: 'Export the current filtered/sorted institution search as CSV' })
+  async exportInstitutionsCsv(@Query() q: InstitutionsQueryDto, @Res() res: Response) {
+    const csv = await this.works.exportInstitutionsCsv({
+      search: q.search,
+      country: q.country,
+      minWorks: q.minWorks,
+      sortBy: q.sortBy,
+      sortDir: q.sortDir,
+    });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="insyx-institutions-export.csv"');
+    res.send(csv);
+  }
+
   // Must come before the generic institutions/:id route below, or Nest matches "institutions" as an id.
   @Get('institutions')
   @ApiOperation({ summary: 'Search/list institutions from the lakehouse, paginated' })
   listInstitutions(@Query() q: InstitutionsQueryDto) {
     return this.works.listInstitutions({
       search: q.search,
+      country: q.country,
+      minWorks: q.minWorks,
       limit: q.limit ?? 50,
       offset: q.offset ?? 0,
       sortBy: q.sortBy,
@@ -156,14 +228,15 @@ export class WorksController {
   }
 
   @Get('institutions/:id/works')
-  institutionWorks(@Param('id') id: string) {
-    return this.works.institutionWorks(id);
+  @ApiOperation({ summary: "A page of an institution's works, most-cited first" })
+  institutionWorks(@Param('id') id: string, @Query() q: PaginationQueryDto) {
+    return this.works.institutionWorks(id, { limit: q.limit, offset: q.offset });
   }
 
   @Get('institutions/:id/authors')
-  @ApiOperation({ summary: 'Authors affiliated with a given institution' })
-  institutionAuthors(@Param('id') id: string) {
-    return this.works.institutionAuthors(id);
+  @ApiOperation({ summary: 'A page of authors affiliated with a given institution' })
+  institutionAuthors(@Param('id') id: string, @Query() q: PaginationQueryDto) {
+    return this.works.institutionAuthors(id, { limit: q.limit, offset: q.offset });
   }
 
   // Must come after institutions/map, institutions/search, and institutions/:id/* above,
@@ -181,16 +254,19 @@ export class WorksController {
   }
 
   @Get(':id/co-authors')
+  @ApiOperation({ summary: "A work's co-authors, for the paper detail page" })
   coAuthors(@Param('id') id: string) {
     return this.works.coAuthors(id);
   }
 
   @Get(':id/topics')
+  @ApiOperation({ summary: "A work's topics/concepts, for the paper detail page" })
   workTopics(@Param('id') id: string) {
     return this.works.workTopics(id);
   }
 
   @Get(':id')
+  @ApiOperation({ summary: 'Single work detail' })
   findOne(@Param('id') id: string) {
     return this.works.findOne(id);
   }

@@ -26,7 +26,20 @@ export class TrinoService implements OnModuleInit {
     this.logger.log(`Configured Trino connection: ${server}/${catalog}/${schema} as ${user}`);
   }
 
+  // Concurrent queries on this shared Trino connection silently return empty
+  // rows (a known trino-client issue) — call sites already await one query
+  // before firing the next, but that only serializes within one request.
+  // Two different visitors' requests can still race on this same client, so
+  // the queue lives here, not at each call site, to protect every caller.
+  private queue: Promise<unknown> = Promise.resolve();
+
   async query<T = Record<string, unknown>>(sql: string): Promise<T[]> {
+    const run = this.queue.then(() => this.runQuery<T>(sql));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async runQuery<T = Record<string, unknown>>(sql: string): Promise<T[]> {
     try {
       const iter = await this.client.query(sql);
       const rows: T[] = [];
@@ -51,8 +64,15 @@ export class TrinoService implements OnModuleInit {
     }
   }
 
-  async health(): Promise<{ ok: boolean; rows: Record<string, unknown>[] }> {
-    const rows = await this.query('SELECT current_catalog AS catalog, current_schema AS schema');
-    return { ok: true, rows };
+  async health(): Promise<{ ok: boolean; rows?: Record<string, unknown>[]; error?: string }> {
+    try {
+      const rows = await this.query('SELECT current_catalog AS catalog, current_schema AS schema');
+      return { ok: true, rows };
+    } catch (error) {
+      // /works/health exists specifically to report a down connection, not
+      // to throw one — a Trino outage must come back as a clean { ok: false }
+      // the caller can render, not an unhandled 500.
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 }

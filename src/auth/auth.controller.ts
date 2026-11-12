@@ -13,6 +13,7 @@ import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import { REFRESH_COOKIE_PATH } from '../common/api-version';
 
 // Tighter than the app's 300/60s global default — login/register need real brute-force resistance.
 const AUTH_THROTTLE = { default: { limit: 5, ttl: 60_000 } };
@@ -29,8 +30,9 @@ function cookieOptions(req: Request, maxAgeMs: number, path: string): CookieOpti
 
 function setAuthCookies(req: Request, res: Response, accessToken: string, refreshToken: string): void {
   res.cookie('access_token', accessToken, cookieOptions(req, ACCESS_TOKEN_TTL_MS, '/'));
-  // Scoped to /auth/refresh only, so it isn't sent on every request.
-  res.cookie('refresh_token', refreshToken, cookieOptions(req, REFRESH_TOKEN_TTL_MS, '/auth/refresh'));
+  // Scoped to .../auth (not '/'), so it isn't sent on every request —
+  // but still covers /auth/logout, which needs to read it to revoke it.
+  res.cookie('refresh_token', refreshToken, cookieOptions(req, REFRESH_TOKEN_TTL_MS, REFRESH_COOKIE_PATH));
 }
 
 @ApiTags('auth')
@@ -69,10 +71,11 @@ export class AuthController {
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Clear the current session' })
-  logout(@Res({ passthrough: true }) res: Response): { success: true } {
+  @ApiOperation({ summary: 'Clear the current session and revoke its refresh token' })
+  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<{ success: true }> {
+    await this.auth.revokeByRefreshToken(req.cookies?.['refresh_token'] as string | undefined);
     res.clearCookie('access_token', { path: '/' });
-    res.clearCookie('refresh_token', { path: '/auth/refresh' });
+    res.clearCookie('refresh_token', { path: REFRESH_COOKIE_PATH });
     return { success: true };
   }
 

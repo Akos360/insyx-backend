@@ -14,6 +14,7 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import type { AccessTokenPayload } from '../auth/auth.types';
+import { REFRESH_COOKIE_PATH } from '../common/api-version';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UsersService } from './users.service';
 
@@ -52,6 +53,6 @@ export class UsersController {
   ) {
     await this.users.remove(req.user.sub);
     res.clearCookie('access_token', { path: '/' });
-    res.clearCookie('refresh_token', { path: '/auth/refresh' });
+    res.clearCookie('refresh_token', { path: REFRESH_COOKIE_PATH });
   }
 }

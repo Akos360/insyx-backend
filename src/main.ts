@@ -5,10 +5,19 @@ import helmet from "helmet";
 import { AppModule } from "./app.module";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import { forceHttps } from "./common/force-https.middleware";
+import { requestLogger } from "./common/request-logger.middleware";
+import { API_PREFIX } from "./common/api-version";
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
+  // A future breaking change gets its own /v2 instead of mutating this one
+  // out from under every existing client. Swagger (mounted below via its own
+  // explicit app.use(), not a Nest route) is deliberately NOT under this
+  // prefix — /api stays /api regardless of API version.
+  app.setGlobalPrefix(API_PREFIX);
+
+  app.use(requestLogger);
   app.use(forceHttps);
 
   // Needed to read the httpOnly access/refresh cookies AuthController sets.
