@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import { CacheModule } from '@nestjs/cache-manager';
+import { LruMap } from '../common/lru-map';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { WorksController } from './works.controller';
@@ -28,7 +29,7 @@ describe('WorksController response caching', () => {
     };
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [CacheModule.register({ ttl: 5 * 60 * 1000 })],
+      imports: [CacheModule.register({ ttl: 5 * 60 * 1000, stores: new LruMap(500) })],
       controllers: [WorksController],
       providers: [{ provide: WorksService, useValue: service }, WorksCacheInterceptor],
     }).compile();

@@ -2,6 +2,21 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Trino, BasicAuth } from 'trino-client';
 import { ConfigService } from '@nestjs/config';
 
+const QUERY_TIMEOUT_S = 60;
+// Backstop for when Trino never answers at all (TCP stall, Trino down mid-query),
+// which the server-side limit above can't cover.
+// shortcut: the abandoned query may still be running when the queue moves on,
+// briefly allowing two concurrent queries; acceptable for a stalled-connection edge case.
+const CLIENT_TIMEOUT_MS = (QUERY_TIMEOUT_S + 10) * 1000;
+
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Trino query timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 @Injectable()
 export class TrinoService implements OnModuleInit {
   private readonly logger = new Logger(TrinoService.name);
@@ -22,6 +37,9 @@ export class TrinoService implements OnModuleInit {
       schema,
       // BasicAuth required even with no Trino authenticator: it's the only way to get the X-Trino-User header sent.
       auth: new BasicAuth(user, password),
+      // Trino itself kills any query running longer than this, so one runaway
+      // query can't hold the serialized queue (below) for everyone.
+      session: { query_max_execution_time: `${QUERY_TIMEOUT_S}s` },
     });
     this.logger.log(`Configured Trino connection: ${server}/${catalog}/${schema} as ${user}`);
   }
@@ -34,7 +52,7 @@ export class TrinoService implements OnModuleInit {
   private queue: Promise<unknown> = Promise.resolve();
 
   async query<T = Record<string, unknown>>(sql: string): Promise<T[]> {
-    const run = this.queue.then(() => this.runQuery<T>(sql));
+    const run = this.queue.then(() => withTimeout(this.runQuery<T>(sql), CLIENT_TIMEOUT_MS));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -46,6 +64,12 @@ export class TrinoService implements OnModuleInit {
       let columns: string[] = [];
 
       for await (const chunk of iter) {
+        // trino-client hands back a failed query (syntax error, timeout, Trino
+        // overloaded) as a chunk with `error`, it never throws — without this a
+        // failure silently looked like an empty result.
+        if (chunk.error) {
+          throw new Error(`Trino ${chunk.error.errorName}: ${chunk.error.message}`);
+        }
         if (chunk.columns && columns.length === 0) {
           columns = chunk.columns.map((c: { name: string }) => c.name);
         }

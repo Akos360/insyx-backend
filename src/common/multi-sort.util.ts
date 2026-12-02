@@ -39,9 +39,12 @@ export function parseSortSpecs(
   });
 }
 
-/** Renders validated SortSpecs into a ready-to-interpolate "col1 DIR, col2 DIR, ..." ORDER BY fragment. */
-export function orderByClause(specs: SortSpec[], columnMap: Record<string, string>): string {
-  return specs.map((s) => `${columnMap[s.key]} ${s.dir}`).join(', ');
+/** Renders validated SortSpecs into a ready-to-interpolate "col1 DIR, col2 DIR, ..., tiebreaker" ORDER BY fragment.
+ * `tiebreaker` is the row's unique key: without it, rows with equal sort values
+ * (e.g. thousands of works with 0 citations) come back in no fixed order, so
+ * OFFSET paging can repeat or skip rows between pages. */
+export function orderByClause(specs: SortSpec[], columnMap: Record<string, string>, tiebreaker: string): string {
+  return [...specs.map((s) => `${columnMap[s.key]} ${s.dir}`), tiebreaker].join(', ');
 }
 
 /** Builds a JS comparator from SortSpecs for cases that can't be sorted in SQL

@@ -33,14 +33,35 @@ services:
       TRINO_CATALOG: ${TRINO_CATALOG:-iceberg}
       TRINO_SCHEMA: ${TRINO_SCHEMA:-scisci}
       TRINO_USER: ${TRINO_USER:-insyx-backend}
-      # Signs access/refresh JWTs — override with a real random string via
-      # your own .env for anything beyond local dev.
-      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-before-any-real-deployment}
+      # Signs access/refresh JWTs. Required, no default: a known fallback value
+      # would let anyone forge a login token. Generate with: openssl rand -hex 32
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (openssl rand -hex 32)}
       # Used to build password-reset links (see AuthService.requestPasswordReset).
       FRONTEND_URL: ${FRONTEND_URL:-http://127.0.0.1:8081}
       # Google OAuth Client ID (Identity Services ID-token flow — no secret
       # needed). Placeholder until a real one is created; see the plan notes
       # for how. Sign-in with Google won't work until this is a real value.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-not-configured.apps.googleusercontent.com}
+      # Proxy hops in front of the backend whose X-Forwarded-For is trusted, so rate
+      # limits apply per real client, not to the proxy's one IP. 1 = the frontend's
+      # nginx; 2 if a TLS proxy is later put in front of that nginx.
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+    # host.docker.internal exists by itself only on Docker Desktop; on a Linux
+    # server this line is what makes it point at the host (Trino, Postgres).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
     ports:
-      - "${PORT:-3000}:3000"
+      # Loopback only: the frontend's nginx reaches the backend over the `insyx`
+      # network, and the Vite dev server / curl on this machine use 127.0.0.1.
+      # Open to the network, a direct caller could fake X-Forwarded-For and dodge
+      # the login rate limit. Set BACKEND_PUBLISH=3000 only if that's really needed.
+      - "${BACKEND_PUBLISH:-127.0.0.1:3000}:3000"
+    networks:
+      - insyx
+
+networks:
+  # Fixed name (not the folder-derived default) so insyx-frontend's compose can
+  # join it as `external` regardless of what folder either repo is cloned into.
+  insyx:
+    name: insyx

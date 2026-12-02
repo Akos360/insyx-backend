@@ -230,6 +230,47 @@ docker compose up --build backend
 docker compose down
 ```
 
+## Deploy to a Server
+
+The app is served from **one address**: the frontend container (port 8081) serves the
+pages and forwards `/v1/...` to this backend over the shared Docker network `insyx`.
+The browser never talks to port 3000, so no address has to be baked into the frontend
+and no CORS setup is needed.
+
+Order matters: database stack → backend (creates the `insyx` network) → frontend.
+
+1. **Database stack** (`insyx-database`): `make up`, load the data, create the `insyx`
+   database and apply the two users migrations (see above).
+2. **Backend** — create `.env` in this repo's root with real values:
+
+   ```bash
+   JWT_SECRET=<output of: openssl rand -hex 32>
+   DB_USER=<insyx-database POSTGRES_USER>
+   DB_PASSWORD=<insyx-database POSTGRES_PASSWORD>
+   FRONTEND_URL=http://<server-ip>:8081   # used in password-reset links
+   ```
+
+   then `docker compose up -d --build`. The backend refuses to start without `JWT_SECRET`.
+   Its port 3000 is bound to `127.0.0.1` only; nginx reaches it over the `insyx` network.
+   Both containers restart on their own after a reboot (`restart: unless-stopped`).
+3. **Frontend** (`insyx-frontend`): `docker compose up -d --build`.
+4. Check: `curl http://<server-ip>:8081/v1/works/health` from another machine, then open
+   `http://<server-ip>:8081` in a browser.
+5. **Firewall:** only 8081 should be reachable from other machines. Close 3000, 5432,
+   8080 (Trino), 9000/9001 (MinIO) and 19120 (Nessie).
+
+Known gaps at this stage:
+
+- **No HTTPS.** Passwords and cookies travel unencrypted; acceptable on the institute
+  network only. Before opening the address to the internet, put a TLS proxy (e.g. Caddy)
+  in front of port 8081 and set `TRUST_PROXY_HOPS=2` in `.env`.
+- **Password reset** links are only written to the backend log (`docker logs insyx-backend`); no email is sent.
+- **Google sign-in** won't work on a bare IP over http: Google accepts only https origins
+  with a domain (or localhost). It needs the domain + HTTPS step first, then a real
+  `GOOGLE_CLIENT_ID` (and `VITE_GOOGLE_CLIENT_ID` in the frontend `.env`).
+- The **MapTiler** key in the frontend `.env` must allow the server's address if the key
+  is domain-restricted.
+
 ## Run Without Docker
 
 ```bash

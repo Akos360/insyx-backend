@@ -457,7 +457,7 @@ export class WorksService {
     const conditions = buildWorkConditions(filters);
     const limit = boundedLimit(filters.limit, 50, MAX_LIST_LIMIT);
     const offset = boundedOffset(filters.offset);
-    const orderBy = orderByClause(parseSortSpecs(filters.sortBy, filters.sortDir, SORTABLE_COLUMNS, 'citedByCount'), SORTABLE_COLUMNS);
+    const orderBy = orderByClause(parseSortSpecs(filters.sortBy, filters.sortDir, SORTABLE_COLUMNS, 'citedByCount'), SORTABLE_COLUMNS, 'id');
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     // Title is already shown (and highlighted) in the list as-is — the
     // abstract isn't, so a match found only there would otherwise be
@@ -534,7 +534,7 @@ export class WorksService {
   // build (no streaming), and nobody needs more than this many rows in a spreadsheet.
   async exportCsv(filters: WorkFilters = {}): Promise<string> {
     const conditions = buildWorkConditions(filters);
-    const orderBy = orderByClause(parseSortSpecs(filters.sortBy, filters.sortDir, SORTABLE_COLUMNS, 'citedByCount'), SORTABLE_COLUMNS);
+    const orderBy = orderByClause(parseSortSpecs(filters.sortBy, filters.sortDir, SORTABLE_COLUMNS, 'citedByCount'), SORTABLE_COLUMNS, 'id');
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const rows = await this.trino.query<{
@@ -785,7 +785,7 @@ export class WorksService {
     const sortsByHIndex = specs.some((s) => s.key === 'hIndex');
 
     if (!sortsByHIndex) {
-      const orderBy = orderByClause(specs, sqlSortColumns);
+      const orderBy = orderByClause(specs, sqlSortColumns, 'a.author_id');
       const items = await this.trino.query<{
         author_id: string;
         display_name: string;
@@ -831,13 +831,15 @@ export class WorksService {
     `);
     const hIndexByAuthor = await this.hIndexForAllAuthors();
     const enriched = allItems.map((a) => ({ ...a, hIndex: hIndexByAuthor.get(a.author_id) ?? 0 }));
-    enriched.sort(compareBySpecs(specs, {
+    const bySpecs = compareBySpecs<(typeof enriched)[number]>(specs, {
       displayName: (a) => (a.display_name ?? '').toLowerCase(),
       worksCount: (a) => a.works_count ?? 0,
       citedByCount: (a) => a.cited_by_count ?? 0,
       country: (a) => a.country_code ?? '',
       hIndex: (a) => a.hIndex,
-    }));
+    });
+    // author_id breaks ties so pages never repeat or skip authors with equal values.
+    enriched.sort((a, b) => bySpecs(a, b) || (a.author_id < b.author_id ? -1 : a.author_id > b.author_id ? 1 : 0));
     return { items: enriched.slice(offset, offset + limit), total: enriched.length, limit, offset };
   }
 
@@ -863,7 +865,7 @@ export class WorksService {
     // Always sorts by a plain SQL column, unlike searchAuthors — sorting the
     // capped export by h-index would mean computing it for every matching
     // row just to find out which ones make the cut, not just the page shown.
-    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sqlSortColumns, 'worksCount'), sqlSortColumns);
+    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sqlSortColumns, 'worksCount'), sqlSortColumns, 'a.author_id');
 
     const rows = await this.trino.query<{
       author_id: string;
@@ -1174,7 +1176,7 @@ export class WorksService {
       authorCount: 'author_count',
       country: 'country_code',
     } as const;
-    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sortColumnMap, 'worksCount'), sortColumnMap);
+    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sortColumnMap, 'worksCount'), sortColumnMap, 'i.institution_id');
     const join = institutionRealStatsJoin();
 
     const rows = await this.trino.query<{
@@ -1225,7 +1227,7 @@ export class WorksService {
       authorCount: 'author_count',
       country: 'country_code',
     } as const;
-    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sortColumnMap, 'worksCount'), sortColumnMap);
+    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sortColumnMap, 'worksCount'), sortColumnMap, 'i.institution_id');
 
     const rows = await this.trino.query<{
       name: string;
@@ -1324,7 +1326,7 @@ export class WorksService {
       JOIN ${LAKEHOUSE}.authors a ON a.author_id = wi.author_id
       ${authorRealStatsJoin()}
       ${where}
-      ORDER BY cited_by_count DESC
+      ORDER BY cited_by_count DESC, a.author_id
       OFFSET ${offset} LIMIT ${limit}
     `);
     const countRows = await this.trino.query<{ total: number }>(`
@@ -1378,7 +1380,7 @@ export class WorksService {
       FROM ${LAKEHOUSE}.work_institutions wi
       JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id
       ${where}
-      ORDER BY w.cited_by_count DESC
+      ORDER BY w.cited_by_count DESC, w.id
       OFFSET ${offset} LIMIT ${limit}
     `);
     const countRows = await this.trino.query<{ total: number }>(`

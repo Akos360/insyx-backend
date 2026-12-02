@@ -69,7 +69,7 @@ describe('orderByClause', () => {
   it('renders validated specs into a SQL fragment', () => {
     const columnMap = { name: 'display_name', count: 'works_count' };
     const specs = parseSortSpecs('name,count', 'asc,desc', columnMap, 'count');
-    expect(orderByClause(specs, columnMap)).toBe('display_name ASC, works_count DESC');
+    expect(orderByClause(specs, columnMap, 'id')).toBe('display_name ASC, works_count DESC, id');
   });
 });
 

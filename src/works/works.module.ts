@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { CacheModule } from '@nestjs/cache-manager';
 import { DatabaseModule } from '../database/database.module';
+import { LruMap } from '../common/lru-map';
 import { WorksController } from './works.controller';
 import { WorksService } from './works.service';
 import { WorksCacheInterceptor } from './works-cache.interceptor';
@@ -15,12 +16,17 @@ const RESPONSE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 // Cache key is the full path+query string, so free-text search/filter/sort
 // combinations each get their own entry — with TTL-only eviction that grows
-// without bound under varied real traffic. Caps total entries; cache-manager
-// evicts least-recently-used once full.
+// without bound under varied real traffic. Caps total entries via LruMap
+// (cache-manager v7 silently ignores a plain `max` option).
+// shortcut: bounded by entry count, not bytes; a few 10k-row responses can still
+// weigh several MB each. Cap response size (limit) if memory becomes a problem.
 const RESPONSE_CACHE_MAX_ENTRIES = 500;
 
 @Module({
-  imports: [DatabaseModule, CacheModule.register({ ttl: RESPONSE_CACHE_TTL_MS, max: RESPONSE_CACHE_MAX_ENTRIES })],
+  imports: [
+    DatabaseModule,
+    CacheModule.register({ ttl: RESPONSE_CACHE_TTL_MS, stores: new LruMap(RESPONSE_CACHE_MAX_ENTRIES) }),
+  ],
   controllers: [WorksController],
   providers: [WorksService, WorksCacheInterceptor],
 })
