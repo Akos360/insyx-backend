@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, Res, UseInterceptors } from '@nestjs/common';
+import { Controller, Get, Param, Query, Res, UseGuards, UseInterceptors } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { WorksService } from './works.service';
@@ -10,6 +10,8 @@ import { MapQueryDto } from './dto/map-query.dto';
 import { SearchQueryDto } from './dto/search-query.dto';
 import { PaginationQueryDto } from './dto/pagination-query.dto';
 import { WorksCacheInterceptor } from './works-cache.interceptor';
+import { AuthGuard } from '../auth/auth.guard';
+import { Public } from '../auth/public.decorator';
 
 // Applied controller-wide: every route here is a read-only GET against the
 // Trino lakehouse, safe to cache. WorksCacheInterceptor itself excludes
@@ -18,10 +20,14 @@ import { WorksCacheInterceptor } from './works-cache.interceptor';
 // capture) — see works-cache.interceptor.ts.
 @ApiTags('works (lakehouse)')
 @Controller('works')
+// Every data route needs a logged-in user (product decision, Dec 2026); guards run
+// before interceptors, so the response cache never serves an anonymous request.
+@UseGuards(AuthGuard)
 @UseInterceptors(WorksCacheInterceptor)
 export class WorksController {
   constructor(private readonly works: WorksService) {}
 
+  @Public() // monitoring must work without a session
   @Get('health')
   @ApiOperation({ summary: 'Check the Trino/Iceberg connection' })
   health() {

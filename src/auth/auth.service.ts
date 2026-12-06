@@ -1,5 +1,10 @@
 import { randomBytes, createHash } from 'crypto';
-import { BadRequestException, ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
@@ -116,8 +121,21 @@ export class AuthService {
 
     const byEmail = await this.users.findByEmail(email);
     if (byEmail) {
+      // An unverified account may have been registered by someone else with this
+      // address before its owner arrived. Google has just proven ownership, so the
+      // account becomes the Google user's alone: drop that password and end its sessions.
+      const takeOver = !byEmail.emailVerified && byEmail.passwordHash !== null;
+      if (takeOver) {
+        await this.users.updatePassword(byEmail.id, null);
+        this.revokeRefreshTokens(byEmail.id);
+      }
       await this.users.linkGoogleId(byEmail.id, googleId);
-      return { ...byEmail, googleId };
+      return {
+        ...byEmail,
+        googleId,
+        emailVerified: true,
+        passwordHash: takeOver ? null : byEmail.passwordHash,
+      };
     }
 
     return this.users.createFromGoogle(email, googleId);
@@ -125,7 +143,11 @@ export class AuthService {
 
   async issueTokens(user: User): Promise<{ accessToken: string; refreshToken: string }> {
     const accessPayload: AccessTokenPayload = { sub: user.id, email: user.email, type: 'access' };
-    const refreshPayload: RefreshTokenPayload = { sub: user.id, type: 'refresh', v: this.tokenVersion(user.id) };
+    const refreshPayload: RefreshTokenPayload = {
+      sub: user.id,
+      type: 'refresh',
+      v: this.tokenVersion(user.id),
+    };
 
     const [accessToken, refreshToken] = await Promise.all([
       this.jwt.signAsync(accessPayload, { expiresIn: ACCESS_TOKEN_TTL }),
@@ -143,7 +165,8 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token');
     }
     if (payload.type !== 'refresh') throw new UnauthorizedException('Invalid refresh token');
-    if (payload.v !== this.tokenVersion(payload.sub)) throw new UnauthorizedException('Invalid refresh token');
+    if (payload.v !== this.tokenVersion(payload.sub))
+      throw new UnauthorizedException('Invalid refresh token');
 
     const user = await this.users.findById(payload.sub);
     if (!user) throw new UnauthorizedException('Invalid refresh token');
@@ -192,7 +215,11 @@ export class AuthService {
       this.revokeRefreshTokens(userId);
     }
 
-    await this.users.updateProfile(userId, { name: dto.name, email: dto.email, affiliation: dto.affiliation });
+    await this.users.updateProfile(userId, {
+      name: dto.name,
+      email: dto.email,
+      affiliation: dto.affiliation,
+    });
 
     const updated = await this.users.findById(userId);
     return toAuthUser(updated!);

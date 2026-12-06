@@ -4,7 +4,7 @@ import { IsInt, IsOptional, Max, Min } from 'class-validator';
 // For an entity's embedded sub-lists (an institution's works/authors, an
 // author's papers) — these were previously capped at a fixed 200 (or fully
 // unbounded) with no way for the client to page through the rest. A lower
-// ceiling than WorksQueryDto's own 10000: nothing here has a CSV "export
+// ceiling than WorksQueryDto's own 1000: nothing here has a CSV "export
 // all" use case to size for.
 export class PaginationQueryDto {
   @IsOptional()

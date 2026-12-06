@@ -20,7 +20,12 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 @Injectable()
 export class TrinoService implements OnModuleInit {
   private readonly logger = new Logger(TrinoService.name);
-  private client: Trino;
+  // Several independent clients, each with its own one-at-a-time queue (see
+  // query()), so one slow query (an export, a cold aggregate) no longer blocks
+  // every other visitor. TRINO_CONCURRENCY sets how many (default 2).
+  private clients: Trino[] = [];
+  private queues: Promise<unknown>[] = [];
+  private pending: number[] = [];
 
   constructor(private readonly configService: ConfigService) {}
 
@@ -31,35 +36,45 @@ export class TrinoService implements OnModuleInit {
     const user = this.configService.get<string>('TRINO_USER') ?? 'insyx-backend';
     const password = this.configService.get<string>('TRINO_PASSWORD');
 
-    this.client = Trino.create({
-      server,
-      catalog,
-      schema,
-      // BasicAuth required even with no Trino authenticator: it's the only way to get the X-Trino-User header sent.
-      auth: new BasicAuth(user, password),
-      // Trino itself kills any query running longer than this, so one runaway
-      // query can't hold the serialized queue (below) for everyone.
-      session: { query_max_execution_time: `${QUERY_TIMEOUT_S}s` },
-    });
-    this.logger.log(`Configured Trino connection: ${server}/${catalog}/${schema} as ${user}`);
+    const concurrency = Math.max(
+      1,
+      Number(this.configService.get<string>('TRINO_CONCURRENCY') ?? 2) || 1,
+    );
+    const create = () =>
+      Trino.create({
+        server,
+        catalog,
+        schema,
+        // BasicAuth required even with no Trino authenticator: it's the only way to get the X-Trino-User header sent.
+        auth: new BasicAuth(user, password),
+        // Trino itself kills any query running longer than this, so one runaway
+        // query can't hold the serialized queue (below) for everyone.
+        session: { query_max_execution_time: `${QUERY_TIMEOUT_S}s` },
+      });
+    this.clients = Array.from({ length: concurrency }, create);
+    this.queues = this.clients.map(() => Promise.resolve());
+    this.pending = this.clients.map(() => 0);
+    this.logger.log(
+      `Configured Trino connection: ${server}/${catalog}/${schema} as ${user}, ${concurrency} client(s)`,
+    );
   }
 
-  // Concurrent queries on this shared Trino connection silently return empty
-  // rows (a known trino-client issue) — call sites already await one query
-  // before firing the next, but that only serializes within one request.
-  // Two different visitors' requests can still race on this same client, so
-  // the queue lives here, not at each call site, to protect every caller.
-  private queue: Promise<unknown> = Promise.resolve();
-
+  // Concurrent queries on one trino-client instance silently return empty
+  // rows (a known trino-client issue), so each client runs one query at a
+  // time; a new query goes to the client with the fewest queued queries.
   async query<T = Record<string, unknown>>(sql: string): Promise<T[]> {
-    const run = this.queue.then(() => withTimeout(this.runQuery<T>(sql), CLIENT_TIMEOUT_MS));
-    this.queue = run.catch(() => undefined);
-    return run;
+    const i = this.pending.indexOf(Math.min(...this.pending));
+    this.pending[i]++;
+    const run = this.queues[i].then(() =>
+      withTimeout(this.runQuery<T>(this.clients[i], sql), CLIENT_TIMEOUT_MS),
+    );
+    this.queues[i] = run.catch(() => undefined);
+    return run.finally(() => this.pending[i]--);
   }
 
-  private async runQuery<T = Record<string, unknown>>(sql: string): Promise<T[]> {
+  private async runQuery<T = Record<string, unknown>>(client: Trino, sql: string): Promise<T[]> {
     try {
-      const iter = await this.client.query(sql);
+      const iter = await client.query(sql);
       const rows: T[] = [];
       let columns: string[] = [];
 

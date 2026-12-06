@@ -1,4 +1,9 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
 import type { UpdateUserDto } from './dto/update-user.dto';
@@ -43,7 +48,10 @@ export class UsersService {
   }
 
   async setResetToken(userId: string, tokenHash: string, expiresAt: Date): Promise<void> {
-    await this.users.update({ id: userId }, { resetTokenHash: tokenHash, resetTokenExpiresAt: expiresAt });
+    await this.users.update(
+      { id: userId },
+      { resetTokenHash: tokenHash, resetTokenExpiresAt: expiresAt },
+    );
   }
 
   findByResetTokenHash(tokenHash: string): Promise<User | null> {
@@ -54,7 +62,7 @@ export class UsersService {
     await this.users.update({ id: userId }, { resetTokenHash: null, resetTokenExpiresAt: null });
   }
 
-  async updatePassword(userId: string, passwordHash: string): Promise<void> {
+  async updatePassword(userId: string, passwordHash: string | null): Promise<void> {
     await this.users.update({ id: userId }, { passwordHash });
   }
 

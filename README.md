@@ -147,7 +147,8 @@ Required env vars (see `.env.example`): `JWT_SECRET`, `FRONTEND_URL` (used to bu
 
 ## Security
 
-- Rate limiting: 300 req/min globally (public read-only browsing), tightened to 5 req/min on `/auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/google`
+- Login required: every `/v1/works/*` route needs a valid session (`AuthGuard` on `WorksController`); only `/v1/works/health` is public (`@Public()`), for monitoring.
+- Rate limiting: 300 req/min globally, tightened to 5 req/min on `/auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/google`
 - `helmet` security headers (CSP relaxed only for Swagger UI's own inline scripts/styles at `/api`)
 - Forced HTTPS behind a reverse proxy (`x-forwarded-proto`-aware; doesn't break unproxied local dev)
 - All Trino queries are built with explicit string-escaping (`trino-client` has no parameterized-query API) — covered by a dedicated SQL-injection regression suite (`works.service.spec.ts`)

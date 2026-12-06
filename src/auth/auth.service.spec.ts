@@ -97,9 +97,9 @@ describe('AuthService', () => {
     it('rejects a duplicate email', async () => {
       users.findByEmail.mockResolvedValue(makeUser());
 
-      await expect(service.register('person@example.com', 'a-long-enough-password')).rejects.toBeInstanceOf(
-        ConflictException,
-      );
+      await expect(
+        service.register('person@example.com', 'a-long-enough-password'),
+      ).rejects.toBeInstanceOf(ConflictException);
       expect(users.create).not.toHaveBeenCalled();
     });
   });
@@ -125,9 +125,9 @@ describe('AuthService', () => {
       const passwordHash = await bcrypt.hash('correct-password', 4);
       users.findByEmail.mockResolvedValue(makeUser({ passwordHash }));
 
-      await expect(service.validateCredentials('person@example.com', 'wrong-password')).rejects.toThrow(
-        'Invalid email or password',
-      );
+      await expect(
+        service.validateCredentials('person@example.com', 'wrong-password'),
+      ).rejects.toThrow('Invalid email or password');
     });
 
     it('throws UnauthorizedException in both failure cases', async () => {
@@ -178,29 +178,41 @@ describe('AuthService', () => {
     });
 
     it('rejects a token whose payload type is not "refresh" (e.g. an access token reused here)', async () => {
-      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', email: 'person@example.com', type: 'access' });
+      jwt.verifyAsync.mockResolvedValue({
+        sub: 'user-1',
+        email: 'person@example.com',
+        type: 'access',
+      });
 
-      await expect(service.refreshAccessToken('an-access-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.refreshAccessToken('an-access-jwt')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
 
     it('rejects an invalid/expired token', async () => {
       jwt.verifyAsync.mockRejectedValue(new Error('jwt expired'));
 
-      await expect(service.refreshAccessToken('garbage')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.refreshAccessToken('garbage')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
 
     it('rejects a refresh token for a user that no longer exists', async () => {
       jwt.verifyAsync.mockResolvedValue({ sub: 'deleted-user', type: 'refresh', v: 0 });
       users.findById.mockResolvedValue(null);
 
-      await expect(service.refreshAccessToken('a-refresh-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.refreshAccessToken('a-refresh-jwt')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
 
     it('rejects a token issued under an older, revoked version', async () => {
       service.revokeRefreshTokens('user-1'); // version is now 1
       jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 0 });
 
-      await expect(service.refreshAccessToken('a-stale-refresh-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.refreshAccessToken('a-stale-refresh-jwt')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
 
     it('accepts a token issued under the current version after a revocation', async () => {
@@ -208,7 +220,9 @@ describe('AuthService', () => {
       jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 1 });
       users.findById.mockResolvedValue(makeUser());
 
-      await expect(service.refreshAccessToken('a-current-refresh-jwt')).resolves.toBe('signed-token');
+      await expect(service.refreshAccessToken('a-current-refresh-jwt')).resolves.toBe(
+        'signed-token',
+      );
     });
   });
 
@@ -218,7 +232,9 @@ describe('AuthService', () => {
 
       await service.revokeByRefreshToken('a-refresh-jwt');
 
-      await expect(service.refreshAccessToken('a-refresh-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.refreshAccessToken('a-refresh-jwt')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
 
     it('does nothing for a missing token (logout without a session must still succeed)', async () => {
@@ -235,7 +251,12 @@ describe('AuthService', () => {
   describe('me', () => {
     it('returns id/email for a known user', async () => {
       users.findById.mockResolvedValue(makeUser());
-      await expect(service.me('user-1')).resolves.toEqual({ id: 'user-1', email: 'person@example.com', name: null, affiliation: null });
+      await expect(service.me('user-1')).resolves.toEqual({
+        id: 'user-1',
+        email: 'person@example.com',
+        name: null,
+        affiliation: null,
+      });
     });
 
     it('rejects an unknown user id', async () => {
@@ -246,7 +267,9 @@ describe('AuthService', () => {
 
   describe('validateCredentials — Google-only account', () => {
     it('rejects password login for an account with no local password (same generic message)', async () => {
-      users.findByEmail.mockResolvedValue(makeUser({ passwordHash: null, googleId: 'google-sub-1' }));
+      users.findByEmail.mockResolvedValue(
+        makeUser({ passwordHash: null, googleId: 'google-sub-1' }),
+      );
 
       await expect(service.validateCredentials('person@example.com', 'anything')).rejects.toThrow(
         'Invalid email or password',
@@ -260,7 +283,11 @@ describe('AuthService', () => {
 
       await service.requestPasswordReset('person@example.com');
 
-      expect(users.setResetToken).toHaveBeenCalledWith('user-1', expect.any(String), expect.any(Date));
+      expect(users.setResetToken).toHaveBeenCalledWith(
+        'user-1',
+        expect.any(String),
+        expect.any(Date),
+      );
       const [, tokenHash] = users.setResetToken.mock.calls[0];
       expect(tokenHash).toHaveLength(64); // hex-encoded sha256
       expect(mailer.sendPasswordResetEmail).toHaveBeenCalledWith(
@@ -320,9 +347,9 @@ describe('AuthService', () => {
         makeUser({ resetTokenExpiresAt: new Date(Date.now() - 1000) }),
       );
 
-      await expect(service.resetPassword('a-raw-token', 'a-new-long-password')).rejects.toBeInstanceOf(
-        BadRequestException,
-      );
+      await expect(
+        service.resetPassword('a-raw-token', 'a-new-long-password'),
+      ).rejects.toBeInstanceOf(BadRequestException);
       expect(users.updatePassword).not.toHaveBeenCalled();
     });
   });
@@ -351,11 +378,44 @@ describe('AuthService', () => {
       expect(user.googleId).toBe('google-sub-2');
     });
 
+    it('drops the password and sessions of an unverified account before linking (takeover guard)', async () => {
+      mockGooglePayload({ sub: 'google-sub-5', email: 'victim@example.com', email_verified: true });
+      users.findByGoogleId.mockResolvedValue(null);
+      users.findByEmail.mockResolvedValue(
+        makeUser({ passwordHash: 'attacker-hash', emailVerified: false }),
+      );
+
+      const user = await service.loginWithGoogle('a-valid-id-token');
+
+      expect(users.updatePassword).toHaveBeenCalledWith('user-1', null);
+      expect(user.passwordHash).toBeNull();
+      // a refresh token issued before the takeover (version 0) no longer works
+      jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 0 });
+      await expect(service.refreshAccessToken('old-refresh-token')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    });
+
+    it('keeps the password of an already verified account when linking', async () => {
+      mockGooglePayload({ sub: 'google-sub-6', email: 'person@example.com', email_verified: true });
+      users.findByGoogleId.mockResolvedValue(null);
+      users.findByEmail.mockResolvedValue(
+        makeUser({ passwordHash: 'own-hash', emailVerified: true }),
+      );
+
+      const user = await service.loginWithGoogle('a-valid-id-token');
+
+      expect(users.updatePassword).not.toHaveBeenCalled();
+      expect(user.passwordHash).toBe('own-hash');
+    });
+
     it('creates a brand-new account when neither the Google id nor the email exist', async () => {
       mockGooglePayload({ sub: 'google-sub-3', email: 'new@example.com', email_verified: true });
       users.findByGoogleId.mockResolvedValue(null);
       users.findByEmail.mockResolvedValue(null);
-      users.createFromGoogle.mockResolvedValue(makeUser({ email: 'new@example.com', googleId: 'google-sub-3' }));
+      users.createFromGoogle.mockResolvedValue(
+        makeUser({ email: 'new@example.com', googleId: 'google-sub-3' }),
+      );
 
       const user = await service.loginWithGoogle('a-valid-id-token');
       expect(users.createFromGoogle).toHaveBeenCalledWith('new@example.com', 'google-sub-3');
@@ -363,15 +423,23 @@ describe('AuthService', () => {
     });
 
     it('rejects an unverified email', async () => {
-      mockGooglePayload({ sub: 'google-sub-4', email: 'unverified@example.com', email_verified: false });
+      mockGooglePayload({
+        sub: 'google-sub-4',
+        email: 'unverified@example.com',
+        email_verified: false,
+      });
 
-      await expect(service.loginWithGoogle('a-valid-id-token')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.loginWithGoogle('a-valid-id-token')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
 
     it('rejects a token that fails Google verification', async () => {
       mockVerifyIdToken.mockRejectedValue(new Error('invalid signature'));
 
-      await expect(service.loginWithGoogle('garbage')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.loginWithGoogle('garbage')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
   });
 
@@ -382,18 +450,28 @@ describe('AuthService', () => {
         .mockResolvedValueOnce(makeUser({ email: 'new@example.com', name: 'New Name' }));
       users.findByEmail.mockResolvedValue(null);
 
-      const result = await service.updateProfile('user-1', { name: 'New Name', email: 'new@example.com' });
+      const result = await service.updateProfile('user-1', {
+        name: 'New Name',
+        email: 'new@example.com',
+      });
 
       expect(users.updateProfile).toHaveBeenCalledWith('user-1', {
         name: 'New Name',
         email: 'new@example.com',
       });
-      expect(result).toEqual({ id: 'user-1', email: 'new@example.com', name: 'New Name', affiliation: null });
+      expect(result).toEqual({
+        id: 'user-1',
+        email: 'new@example.com',
+        name: 'New Name',
+        affiliation: null,
+      });
     });
 
     it('rejects changing to an email already used by another account', async () => {
       users.findById.mockResolvedValue(makeUser({ email: 'old@example.com' }));
-      users.findByEmail.mockResolvedValue(makeUser({ id: 'someone-else', email: 'taken@example.com' }));
+      users.findByEmail.mockResolvedValue(
+        makeUser({ id: 'someone-else', email: 'taken@example.com' }),
+      );
 
       await expect(
         service.updateProfile('user-1', { email: 'taken@example.com' }),
@@ -453,7 +531,10 @@ describe('AuthService', () => {
       users.findById.mockResolvedValue(makeUser({ passwordHash }));
 
       await expect(
-        service.updateProfile('user-1', { currentPassword: 'wrong', newPassword: 'a-new-long-password' }),
+        service.updateProfile('user-1', {
+          currentPassword: 'wrong',
+          newPassword: 'a-new-long-password',
+        }),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(users.updatePassword).not.toHaveBeenCalled();
     });
@@ -469,7 +550,9 @@ describe('AuthService', () => {
     it('rejects an unknown user id', async () => {
       users.findById.mockResolvedValue(null);
 
-      await expect(service.updateProfile('ghost', { name: 'X' })).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.updateProfile('ghost', { name: 'X' })).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
     });
   });
 });

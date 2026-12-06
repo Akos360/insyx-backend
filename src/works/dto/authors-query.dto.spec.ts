@@ -56,14 +56,14 @@ describe('AuthorsQueryDto', () => {
     expect(errors.length).toBeGreaterThan(0);
   });
 
-  it('accepts the "All" rows-per-page option (10,000)', async () => {
-    const { dto, errors } = await transformAndValidate({ limit: '10000' });
+  it('accepts the largest page size (1,000)', async () => {
+    const { dto, errors } = await transformAndValidate({ limit: '1000' });
     expect(errors).toHaveLength(0);
-    expect(dto.limit).toBe(10000);
+    expect(dto.limit).toBe(1000);
   });
 
-  it('rejects a limit above the 10,000 cap', async () => {
-    const { errors } = await transformAndValidate({ limit: '10001' });
+  it('rejects a limit above the 1,000 cap', async () => {
+    const { errors } = await transformAndValidate({ limit: '1001' });
     expect(errors.length).toBeGreaterThan(0);
   });
 });

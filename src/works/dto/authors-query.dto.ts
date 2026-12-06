@@ -39,7 +39,7 @@ export class AuthorsQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(10000)
+  @Max(1000)
   limit?: number;
 
   @IsOptional()

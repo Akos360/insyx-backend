@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { CacheModule } from '@nestjs/cache-manager';
 import { DatabaseModule } from '../database/database.module';
+import { AuthModule } from '../auth/auth.module';
 import { LruMap } from '../common/lru-map';
 import { WorksController } from './works.controller';
 import { WorksService } from './works.service';
@@ -25,7 +26,11 @@ const RESPONSE_CACHE_MAX_ENTRIES = 500;
 @Module({
   imports: [
     DatabaseModule,
-    CacheModule.register({ ttl: RESPONSE_CACHE_TTL_MS, stores: new LruMap(RESPONSE_CACHE_MAX_ENTRIES) }),
+    AuthModule,
+    CacheModule.register({
+      ttl: RESPONSE_CACHE_TTL_MS,
+      stores: new LruMap(RESPONSE_CACHE_MAX_ENTRIES),
+    }),
   ],
   controllers: [WorksController],
   providers: [WorksService, WorksCacheInterceptor],

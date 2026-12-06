@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { TrinoService } from '../database/trino.service';
 import { MapQuery, maxCount, inBbox, emptyFC } from '../common/geo.util';
 import { parseSortSpecs, orderByClause, compareBySpecs } from '../common/multi-sort.util';
 import institutionCoordsSeed from './institution-coords.seed.json';
+import { RefreshingCache } from '../common/refreshing-cache';
 
 const LAKEHOUSE = 'iceberg.scisci';
 
@@ -20,7 +21,9 @@ function seededCoords(institutionId: string): [number, number] | null {
   return pt ?? null;
 }
 
-function withSeededCoords<T extends { id: string; latitude: number | null; longitude: number | null }>(r: T): T {
+function withSeededCoords<
+  T extends { id: string; latitude: number | null; longitude: number | null },
+>(r: T): T {
   if (r.latitude !== null && r.longitude !== null) return r;
   const seeded = seededCoords(r.id);
   return seeded ? { ...r, latitude: seeded[0], longitude: seeded[1] } : r;
@@ -295,7 +298,7 @@ function csvCell(value: string | number | null | undefined): string {
 // this value. Institutions' corpus (~8k) fits under it entirely; works/authors
 // (~100k each) don't — "All" there means "as many as render reasonably",
 // not literally the whole corpus in one response.
-const MAX_LIST_LIMIT = 10_000;
+const MAX_LIST_LIMIT = 1_000;
 
 function boundedLimit(value: number | undefined, fallback = 20, max = 200): number {
   if (value === undefined || Number.isNaN(value)) {
@@ -358,58 +361,120 @@ function buildWorkConditions(filters: WorkFilters): string[] {
   return conditions;
 }
 
-function buildWhere(conditions: string[]): string {
-  return conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+// Author and institution lists are served from in-memory snapshots of the
+// whole (small) entity tables with their real-works statistics: computing
+// those aggregates per request took about 5 s (measured 2 Dec 2026), while
+// filtering and sorting a few hundred thousand rows in memory is instant.
+export interface AuthorRow {
+  author_id: string;
+  display_name: string;
+  orcid: string | null;
+  country_code: string | null;
+  works_count: number;
+  cited_by_count: number;
+  hIndex: number;
 }
 
-// Shared between searchAuthors/exportAuthorsCsv — a CSV export is just "the
-// same filtered list, unpaginated", so it must filter identically.
-function buildAuthorConditions(params: {
+export interface InstitutionRow {
+  id: string;
+  name: string;
+  country_code: string | null;
+  works_count: number;
+  cited_by_count: number;
+  author_count: number;
+  latitude: number | null;
+  longitude: number | null;
+}
+
+interface AuthorFilter {
   search?: string;
   country?: string;
   hasOrcid?: boolean;
   minWorks?: number;
-}): string[] {
-  const conditions: string[] = [];
-  if (params.search) {
-    const term = sqlString(`%${params.search.trim()}%`);
-    conditions.push(`LOWER(a.display_name) LIKE LOWER(${term})`);
-  }
-  if (params.country) {
-    // Matches the *cleaned* code (see cleanCountryExpr) — otherwise this would
-    // miss every corrupted-but-recoverable row, e.g. filtering by "US" would
-    // find exact "US" rows but not "USI3132238960" (a real US institution's
-    // id leaked into the column — same bug the SELECT below recovers from).
-    conditions.push(`${cleanCountryExpr('a.country_code')} = ${sqlString(params.country)}`);
-  }
-  if (params.hasOrcid !== undefined) {
-    conditions.push(params.hasOrcid ? 'a.orcid IS NOT NULL' : 'a.orcid IS NULL');
-  }
-  if (params.minWorks !== undefined) {
-    // Against the recomputed real works_count (see authorRealStatsJoin), not
-    // the precomputed a.works_count — otherwise "min 5 works" would still
-    // surface an author whose only 5 "works" are all junk.
-    conditions.push(`COALESCE(agg.real_works_count, 0) >= ${params.minWorks}`);
-  }
-  return conditions;
+}
+interface InstitutionFilter {
+  search?: string;
+  country?: string;
+  minWorks?: number;
 }
 
-// Shared between listInstitutions/exportInstitutionsCsv, same reasoning as
-// buildAuthorConditions above.
-function buildInstitutionConditions(params: { search?: string; country?: string; minWorks?: number }): string[] {
-  const conditions: string[] = [];
-  if (params.search) {
-    const term = sqlString(`%${params.search.trim()}%`);
-    conditions.push(`LOWER(i.display_name) LIKE LOWER(${term})`);
-  }
-  if (params.country) {
-    conditions.push(`${cleanCountryExpr('i.country_code')} = ${sqlString(params.country)}`);
-  }
-  if (params.minWorks !== undefined) {
-    conditions.push(`COALESCE(wagg.real_works_count, 0) >= ${params.minWorks}`);
-  }
-  return conditions;
+// Plain substring match (not SQL LIKE), so '%' and '_' in a search are literal.
+function nameMatches(name: string | null, search: string | undefined): boolean {
+  return !search || (name ?? '').toLowerCase().includes(search.trim().toLowerCase());
 }
+
+function filterAuthors(rows: AuthorRow[], f: AuthorFilter): AuthorRow[] {
+  return rows.filter(
+    (a) =>
+      nameMatches(a.display_name, f.search) &&
+      (!f.country || a.country_code === f.country) &&
+      (f.hasOrcid === undefined || (a.orcid !== null) === f.hasOrcid) &&
+      (f.minWorks === undefined || a.works_count >= f.minWorks),
+  );
+}
+
+function filterInstitutions(rows: InstitutionRow[], f: InstitutionFilter): InstitutionRow[] {
+  return rows.filter(
+    (i) =>
+      nameMatches(i.name, f.search) &&
+      (!f.country || i.country_code === f.country) &&
+      (f.minWorks === undefined || i.works_count >= f.minWorks),
+  );
+}
+
+const AUTHOR_SORT_KEYS = {
+  displayName: '',
+  worksCount: '',
+  citedByCount: '',
+  country: '',
+  hIndex: '',
+};
+const INSTITUTION_SORT_KEYS = {
+  name: '',
+  worksCount: '',
+  citedByCount: '',
+  authorCount: '',
+  country: '',
+};
+
+function sortAuthors(rows: AuthorRow[], sortBy?: string, sortDir?: string): AuthorRow[] {
+  const bySpecs = compareBySpecs<AuthorRow>(
+    parseSortSpecs(sortBy, sortDir, AUTHOR_SORT_KEYS, 'worksCount'),
+    {
+      displayName: (a) => (a.display_name ?? '').toLowerCase(),
+      worksCount: (a) => a.works_count,
+      citedByCount: (a) => a.cited_by_count,
+      country: (a) => a.country_code ?? '',
+      hIndex: (a) => a.hIndex,
+    },
+  );
+  // author_id breaks ties so pages never repeat or skip authors with equal values.
+  return [...rows].sort(
+    (a, b) => bySpecs(a, b) || (a.author_id < b.author_id ? -1 : a.author_id > b.author_id ? 1 : 0),
+  );
+}
+
+function sortInstitutions(
+  rows: InstitutionRow[],
+  sortBy?: string,
+  sortDir?: string,
+): InstitutionRow[] {
+  const bySpecs = compareBySpecs<InstitutionRow>(
+    parseSortSpecs(sortBy, sortDir, INSTITUTION_SORT_KEYS, 'worksCount'),
+    {
+      name: (i) => (i.name ?? '').toLowerCase(),
+      worksCount: (i) => i.works_count,
+      citedByCount: (i) => i.cited_by_count,
+      authorCount: (i) => i.author_count,
+      country: (i) => i.country_code ?? '',
+    },
+  );
+  return [...rows].sort((a, b) => bySpecs(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// The lakehouse import is a batch job, not a live feed: 15 minutes only
+// matters for picking up a re-import without restarting the backend.
+const STATS_CACHE_TTL_MS = 15 * 60 * 1000;
 
 // institutionsMap()'s cached, pre-scored institution list — see the comment
 // on getScoredInstitutions() for why this exists.
@@ -425,16 +490,68 @@ interface ScoredInstitutionRow {
   author_count: number;
 }
 
-// The lakehouse import is a batch job (see todo.txt), not a live feed — a
-// cache this long is safe, and only matters for picking up a re-import
-// without restarting the backend.
-const INSTITUTIONS_CACHE_TTL_MS = 15 * 60 * 1000;
-
 @Injectable()
-export class WorksService {
+export class WorksService implements OnModuleInit {
+  private readonly logger = new Logger(WorksService.name);
+  private readonly authors = new RefreshingCache(
+    () => this.loadAuthors(),
+    STATS_CACHE_TTL_MS,
+    (e) =>
+      this.logger.error(
+        'Refreshing the author statistics failed; serving the previous ones',
+        e as Error,
+      ),
+  );
+  private readonly institutions = new RefreshingCache(
+    () => this.loadInstitutions(),
+    STATS_CACHE_TTL_MS,
+    (e) =>
+      this.logger.error(
+        'Refreshing the institution statistics failed; serving the previous ones',
+        e as Error,
+      ),
+  );
+  private scored: { source: InstitutionRow[]; rows: ScoredInstitutionRow[] } | null = null;
+
   constructor(private readonly trino: TrinoService) {}
 
-  private institutionsCache: { expiresAt: number; rows: ScoredInstitutionRow[] } | null = null;
+  // Warm both snapshots at startup so the first visitor doesn't pay for them.
+  // A failure here (e.g. Trino still starting) is retried on the first request.
+  onModuleInit() {
+    this.sortedAuthors() // loads the snapshot and prepares the default order
+      .catch((e) => this.logger.warn(`Author statistics not warmed: ${(e as Error).message}`));
+    this.institutions
+      .get()
+      .catch((e) => this.logger.warn(`Institution statistics not warmed: ${(e as Error).message}`));
+  }
+
+  // Sorting ~100k authors costs about half a second of CPU, so each sort order is
+  // computed once per snapshot and reused; filtering a sorted list keeps its order.
+  private sortedBySnapshot = new WeakMap<object, Map<string, unknown[]>>();
+
+  private sortedOnce<T>(source: T[], key: string, sort: () => T[]): T[] {
+    let orders = this.sortedBySnapshot.get(source);
+    if (!orders) this.sortedBySnapshot.set(source, (orders = new Map()));
+    let rows = orders.get(key) as T[] | undefined;
+    if (!rows) {
+      rows = sort();
+      if (orders.size >= 20) orders.clear(); // bounded: sort keys and directions are few
+      orders.set(key, rows);
+    }
+    return rows;
+  }
+
+  private async sortedAuthors(sortBy?: string, sortDir?: string): Promise<AuthorRow[]> {
+    const all = await this.authors.get();
+    return this.sortedOnce(all, `${sortBy}|${sortDir}`, () => sortAuthors(all, sortBy, sortDir));
+  }
+
+  private async sortedInstitutions(sortBy?: string, sortDir?: string): Promise<InstitutionRow[]> {
+    const all = await this.institutions.get();
+    return this.sortedOnce(all, `${sortBy}|${sortDir}`, () =>
+      sortInstitutions(all, sortBy, sortDir),
+    );
+  }
 
   health() {
     return this.trino.health();
@@ -457,7 +574,11 @@ export class WorksService {
     const conditions = buildWorkConditions(filters);
     const limit = boundedLimit(filters.limit, 50, MAX_LIST_LIMIT);
     const offset = boundedOffset(filters.offset);
-    const orderBy = orderByClause(parseSortSpecs(filters.sortBy, filters.sortDir, SORTABLE_COLUMNS, 'citedByCount'), SORTABLE_COLUMNS, 'id');
+    const orderBy = orderByClause(
+      parseSortSpecs(filters.sortBy, filters.sortDir, SORTABLE_COLUMNS, 'citedByCount'),
+      SORTABLE_COLUMNS,
+      'id',
+    );
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     // Title is already shown (and highlighted) in the list as-is — the
     // abstract isn't, so a match found only there would otherwise be
@@ -534,7 +655,11 @@ export class WorksService {
   // build (no streaming), and nobody needs more than this many rows in a spreadsheet.
   async exportCsv(filters: WorkFilters = {}): Promise<string> {
     const conditions = buildWorkConditions(filters);
-    const orderBy = orderByClause(parseSortSpecs(filters.sortBy, filters.sortDir, SORTABLE_COLUMNS, 'citedByCount'), SORTABLE_COLUMNS, 'id');
+    const orderBy = orderByClause(
+      parseSortSpecs(filters.sortBy, filters.sortDir, SORTABLE_COLUMNS, 'citedByCount'),
+      SORTABLE_COLUMNS,
+      'id',
+    );
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const rows = await this.trino.query<{
@@ -554,7 +679,16 @@ export class WorksService {
       LIMIT ${EXPORT_ROW_CAP}
     `);
 
-    const header = ['Title', 'Authors', 'Year', 'Domain', 'Field', 'Citations', 'Open Access', 'Source'];
+    const header = [
+      'Title',
+      'Authors',
+      'Year',
+      'Domain',
+      'Field',
+      'Citations',
+      'Open Access',
+      'Source',
+    ];
     const lines = rows.map((r) =>
       [
         csvCell(r.title),
@@ -659,7 +793,12 @@ export class WorksService {
     conditions.push('publication_year IS NOT NULL');
     conditions.push('cited_by_count IS NOT NULL');
     const where = `WHERE ${conditions.join(' AND ')}`;
-    return this.trino.query<{ id: string; publication_year: number; cited_by_count: number; title: string }>(`
+    return this.trino.query<{
+      id: string;
+      publication_year: number;
+      cited_by_count: number;
+      title: string;
+    }>(`
       SELECT id, publication_year, cited_by_count, title
       FROM ${LAKEHOUSE}.works
       ${where}
@@ -679,7 +818,11 @@ export class WorksService {
     conditions.push('publication_year IS NOT NULL');
     const where = `WHERE ${conditions.join(' AND ')}`;
     const periodCase = buildPeriodCase(parsePeriods(periods));
-    const rows = await this.trino.query<{ type: string; period_index: number | null; paper_count: number }>(`
+    const rows = await this.trino.query<{
+      type: string;
+      period_index: number | null;
+      paper_count: number;
+    }>(`
       SELECT type, ${periodCase} AS period_index, COUNT(*) AS paper_count
       FROM ${LAKEHOUSE}.works
       ${where}
@@ -718,7 +861,12 @@ export class WorksService {
     const conditions = buildWorkConditions(filters);
     conditions.push('publication_year IS NOT NULL');
     const where = `WHERE ${conditions.join(' AND ')}`;
-    return this.trino.query<{ publication_year: number; total: number; oa_count: number; oa_pct: number }>(`
+    return this.trino.query<{
+      publication_year: number;
+      total: number;
+      oa_count: number;
+      oa_pct: number;
+    }>(`
       SELECT
         publication_year,
         COUNT(*) AS total,
@@ -753,138 +901,22 @@ export class WorksService {
     `);
   }
 
-
-  async searchAuthors(params: {
-    search?: string;
-    country?: string;
-    hasOrcid?: boolean;
-    minWorks?: number;
-    limit?: number;
-    offset?: number;
-    /** Comma-separated for multi-column sort, e.g. "country,citedByCount". */
-    sortBy?: string;
-    /** Comma-separated, positionally paired with sortBy, e.g. "asc,desc". */
-    sortDir?: string;
-  }) {
-    const where = buildWhere(buildAuthorConditions(params));
+  async searchAuthors(
+    params: AuthorFilter & { limit?: number; offset?: number; sortBy?: string; sortDir?: string },
+  ) {
     const limit = boundedLimit(params.limit, 50, MAX_LIST_LIMIT);
     const offset = boundedOffset(params.offset);
-    const join = authorRealStatsJoin();
-
-    // hIndex isn't a real column (it's computed post-query from a join — see
-    // hIndexForAuthors below), so it can't appear in this map; parseSortSpecs
-    // is still told it's a valid key via the second arg, purely so a request
-    // naming it doesn't get rejected as unknown.
-    const sqlSortColumns = {
-      displayName: 'display_name',
-      worksCount: 'works_count',
-      citedByCount: 'cited_by_count',
-      country: 'country_code',
-    } as const;
-    const specs = parseSortSpecs(params.sortBy, params.sortDir, { ...sqlSortColumns, hIndex: '' }, 'worksCount');
-    const sortsByHIndex = specs.some((s) => s.key === 'hIndex');
-
-    if (!sortsByHIndex) {
-      const orderBy = orderByClause(specs, sqlSortColumns, 'a.author_id');
-      const items = await this.trino.query<{
-        author_id: string;
-        display_name: string;
-        orcid: string | null;
-        country_code: string | null;
-        works_count: number;
-        cited_by_count: number;
-      }>(`
-        SELECT a.author_id, a.display_name, a.orcid, ${cleanCountryExpr('a.country_code')} AS country_code,
-          COALESCE(agg.real_works_count, 0) AS works_count, COALESCE(agg.real_cited_by_count, 0) AS cited_by_count
-        FROM ${LAKEHOUSE}.authors a
-        ${join}
-        ${where}
-        ORDER BY ${orderBy}
-        OFFSET ${offset} LIMIT ${limit}
-      `);
-      const hIndexByAuthor = await this.hIndexForAuthors(items.map((a) => a.author_id));
-      const itemsWithHIndex = items.map((a) => ({ ...a, hIndex: hIndexByAuthor.get(a.author_id) ?? 0 }));
-      const countRows = await this.trino.query<{ total: number }>(`
-        SELECT COUNT(*) AS total FROM ${LAKEHOUSE}.authors a ${join} ${where}
-      `);
-      return { items: itemsWithHIndex, total: Number(countRows[0]?.total ?? 0), limit, offset };
-    }
-
-    // h-index requested as a sort key: SQL can't order by a value that isn't a
-    // stored column, so fetch every author matching the filters (bounded by
-    // the corpus itself — ~100k authors here, not by `limit`), compute h-index
-    // for all of them in one join, then sort/paginate in memory. Heavier than
-    // the branch above, but only runs when the caller actually sorts by it.
-    const allItems = await this.trino.query<{
-      author_id: string;
-      display_name: string;
-      orcid: string | null;
-      country_code: string | null;
-      works_count: number;
-      cited_by_count: number;
-    }>(`
-      SELECT a.author_id, a.display_name, a.orcid, ${cleanCountryExpr('a.country_code')} AS country_code,
-        COALESCE(agg.real_works_count, 0) AS works_count, COALESCE(agg.real_cited_by_count, 0) AS cited_by_count
-      FROM ${LAKEHOUSE}.authors a
-      ${join}
-      ${where}
-    `);
-    const hIndexByAuthor = await this.hIndexForAllAuthors();
-    const enriched = allItems.map((a) => ({ ...a, hIndex: hIndexByAuthor.get(a.author_id) ?? 0 }));
-    const bySpecs = compareBySpecs<(typeof enriched)[number]>(specs, {
-      displayName: (a) => (a.display_name ?? '').toLowerCase(),
-      worksCount: (a) => a.works_count ?? 0,
-      citedByCount: (a) => a.cited_by_count ?? 0,
-      country: (a) => a.country_code ?? '',
-      hIndex: (a) => a.hIndex,
-    });
-    // author_id breaks ties so pages never repeat or skip authors with equal values.
-    enriched.sort((a, b) => bySpecs(a, b) || (a.author_id < b.author_id ? -1 : a.author_id > b.author_id ? 1 : 0));
-    return { items: enriched.slice(offset, offset + limit), total: enriched.length, limit, offset };
+    const rows = filterAuthors(await this.sortedAuthors(params.sortBy, params.sortDir), params);
+    return { items: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
   }
 
-  // Lower than works' export cap — h-index needs a second batch query over
-  // the exported set's author IDs (see hIndexForAuthors), which gets
-  // expensive as that IN (...) list grows.
-  async exportAuthorsCsv(params: {
-    search?: string;
-    country?: string;
-    hasOrcid?: boolean;
-    minWorks?: number;
-    sortBy?: string;
-    sortDir?: string;
-  }): Promise<string> {
-    const where = buildWhere(buildAuthorConditions(params));
-    const join = authorRealStatsJoin();
-    const sqlSortColumns = {
-      displayName: 'display_name',
-      worksCount: 'works_count',
-      citedByCount: 'cited_by_count',
-      country: 'country_code',
-    } as const;
-    // Always sorts by a plain SQL column, unlike searchAuthors — sorting the
-    // capped export by h-index would mean computing it for every matching
-    // row just to find out which ones make the cut, not just the page shown.
-    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sqlSortColumns, 'worksCount'), sqlSortColumns, 'a.author_id');
-
-    const rows = await this.trino.query<{
-      author_id: string;
-      display_name: string;
-      orcid: string | null;
-      country_code: string | null;
-      works_count: number;
-      cited_by_count: number;
-    }>(`
-      SELECT a.author_id, a.display_name, a.orcid, ${cleanCountryExpr('a.country_code')} AS country_code,
-        COALESCE(agg.real_works_count, 0) AS works_count, COALESCE(agg.real_cited_by_count, 0) AS cited_by_count
-      FROM ${LAKEHOUSE}.authors a
-      ${join}
-      ${where}
-      ORDER BY ${orderBy}
-      LIMIT ${AUTHOR_EXPORT_ROW_CAP}
-    `);
-    const hIndexByAuthor = await this.hIndexForAuthors(rows.map((r) => r.author_id));
-
+  async exportAuthorsCsv(
+    params: AuthorFilter & { sortBy?: string; sortDir?: string },
+  ): Promise<string> {
+    const rows = filterAuthors(
+      await this.sortedAuthors(params.sortBy, params.sortDir),
+      params,
+    ).slice(0, AUTHOR_EXPORT_ROW_CAP);
     const header = ['Name', 'ORCID', 'Country', 'Papers', 'Citations', 'h-index'];
     const lines = rows.map((r) =>
       [
@@ -893,13 +925,15 @@ export class WorksService {
         csvCell(r.country_code),
         csvCell(r.works_count),
         csvCell(r.cited_by_count),
-        csvCell(hIndexByAuthor.get(r.author_id) ?? 0),
+        csvCell(r.hIndex),
       ].join(','),
     );
     return [header.join(','), ...lines].join('\r\n');
   }
 
-  private hIndexFromCitationRows(rows: { author_id: string; cited_by_count: number | null }[]): Map<string, number> {
+  private hIndexFromCitationRows(
+    rows: { author_id: string; cited_by_count: number | null }[],
+  ): Map<string, number> {
     const citationsByAuthor = new Map<string, number[]>();
     for (const r of rows) {
       const list = citationsByAuthor.get(r.author_id) ?? [];
@@ -909,32 +943,31 @@ export class WorksService {
     return new Map([...citationsByAuthor].map(([id, counts]) => [id, hIndex(counts)]));
   }
 
-  // `authors.cited_by_count` is a precomputed SUM, not the per-paper list
-  // h-index needs — so this re-derives it from work_authors/works, scoped to
-  // just the current page (bounded to `limit`, so this stays cheap).
-  private async hIndexForAuthors(authorIds: string[]): Promise<Map<string, number>> {
-    if (authorIds.length === 0) return new Map();
-    const ids = authorIds.map(sqlString).join(', ');
-    const rows = await this.trino.query<{ author_id: string; cited_by_count: number | null }>(`
-      SELECT wa.author_id, w.cited_by_count
-      FROM ${LAKEHOUSE}.work_authors wa
-      JOIN ${LAKEHOUSE}.works w ON w.id = wa.work_id
-      WHERE wa.author_id IN (${ids}) AND ${realWorkFilterExpr('w.title')}
+  // Every author with real-works statistics and h-index, recomputed from
+  // work_authors/works (the precomputed author columns count junk works too).
+  private async loadAuthors(): Promise<AuthorRow[]> {
+    const rows = await this.trino.query<Omit<AuthorRow, 'hIndex'>>(`
+      SELECT a.author_id, a.display_name, a.orcid, ${cleanCountryExpr('a.country_code')} AS country_code,
+        COALESCE(agg.real_works_count, 0) AS works_count, COALESCE(agg.real_cited_by_count, 0) AS cited_by_count
+      FROM ${LAKEHOUSE}.authors a
+      ${authorRealStatsJoin()}
     `);
-    return this.hIndexFromCitationRows(rows);
-  }
-
-  // Same shape as hIndexForAuthors but unscoped — used only when sorting by
-  // h-index, where every matching author's value is needed up front, not just
-  // the current page's.
-  private async hIndexForAllAuthors(): Promise<Map<string, number>> {
-    const rows = await this.trino.query<{ author_id: string; cited_by_count: number | null }>(`
+    const citationRows = await this.trino.query<{
+      author_id: string;
+      cited_by_count: number | null;
+    }>(`
       SELECT wa.author_id, w.cited_by_count
       FROM ${LAKEHOUSE}.work_authors wa
       JOIN ${LAKEHOUSE}.works w ON w.id = wa.work_id
       WHERE ${realWorkFilterExpr('w.title')}
     `);
-    return this.hIndexFromCitationRows(rows);
+    const hIndexByAuthor = this.hIndexFromCitationRows(citationRows);
+    return rows.map((a) => ({
+      ...a,
+      works_count: Number(a.works_count) || 0,
+      cited_by_count: Number(a.cited_by_count) || 0,
+      hIndex: hIndexByAuthor.get(a.author_id) ?? 0,
+    }));
   }
 
   async authorDetail(authorId: string, params: { limit?: number; offset?: number } = {}) {
@@ -1040,53 +1073,60 @@ export class WorksService {
    * bbox-filter-and-slice in plain JS, with no Trino round-trip at all on a
    * cache hit.
    */
-  private async getScoredInstitutions(): Promise<ScoredInstitutionRow[]> {
-    const cached = this.institutionsCache;
-    if (cached && cached.expiresAt > Date.now()) return cached.rows;
-
-    const rows = await this.trino.query<{
-      id: string;
-      name: string;
-      country_code: string;
-      works_count: number;
-      cited_by_count: number;
-      author_count: number;
-      latitude: number | null;
-      longitude: number | null;
-    }>(`
-      SELECT i.institution_id AS id, i.display_name AS name, i.country_code,
+  // Every institution with real-works statistics (works, citations, authors).
+  private async loadInstitutions(): Promise<InstitutionRow[]> {
+    const rows = await this.trino.query<InstitutionRow>(`
+      SELECT i.institution_id AS id, i.display_name AS name, ${cleanCountryExpr('i.country_code')} AS country_code,
         COALESCE(wagg.real_works_count, 0) AS works_count, COALESCE(wagg.real_cited_by_count, 0) AS cited_by_count,
-        i.latitude, i.longitude, COALESCE(ac.author_count, 0) AS author_count
+        COALESCE(ac.author_count, 0) AS author_count, i.latitude, i.longitude
       FROM ${LAKEHOUSE}.institutions i
       ${institutionRealStatsJoin()}
-      WHERE i.display_name IS NOT NULL
     `);
+    return rows.map((r) => ({
+      ...r,
+      works_count: Number(r.works_count) || 0,
+      cited_by_count: Number(r.cited_by_count) || 0,
+      author_count: Number(r.author_count) || 0,
+    }));
+  }
+
+  /**
+   * The institution snapshot, scored and sorted for the globe; recomputed only
+   * when the snapshot itself changes, so a pan or zoom is a pure in-memory
+   * bbox filter and slice.
+   */
+  private async getScoredInstitutions(): Promise<ScoredInstitutionRow[]> {
+    const source = await this.institutions.get();
+    if (this.scored?.source === source) return this.scored.rows;
 
     // Three-way weighted importance, used only to decide which institutions survive
-    // the zoom-based LOD cutoff below — the individual metrics (not this combined
+    // the zoom-based LOD cutoff — the individual metrics (not this combined
     // score) drive each visual encoding (bar footprint/height/color) on the frontend.
-    const scored: ScoredInstitutionRow[] = rows
+    const rows: ScoredInstitutionRow[] = source
+      .filter((r) => r.name !== null)
       .map(withSeededCoords)
-      .filter((r) =>
-        r.latitude !== null && r.longitude !== null &&
-        Number.isFinite(Number(r.latitude)) && Number.isFinite(Number(r.longitude)) &&
-        Math.abs(Number(r.latitude)) <= 90 && Math.abs(Number(r.longitude)) <= 180,
+      .filter(
+        (r) =>
+          r.latitude !== null &&
+          r.longitude !== null &&
+          Number.isFinite(Number(r.latitude)) &&
+          Number.isFinite(Number(r.longitude)) &&
+          Math.abs(Number(r.latitude)) <= 90 &&
+          Math.abs(Number(r.longitude)) <= 180,
       )
-      .map((r) => {
-        const wc = Number(r.works_count) || 0;
-        const ac = Number(r.author_count) || 0;
-        const cc = Number(r.cited_by_count) || 0;
-        return {
-          ...r,
-          latitude: Number(r.latitude),
-          longitude: Number(r.longitude),
-          rawScore: Math.log1p(wc) * 0.35 + Math.log1p(ac) * 0.3 + Math.log1p(cc) * 0.35,
-        };
-      })
+      .map((r) => ({
+        ...r,
+        country_code: r.country_code ?? '',
+        latitude: Number(r.latitude),
+        longitude: Number(r.longitude),
+        rawScore:
+          Math.log1p(r.works_count) * 0.35 +
+          Math.log1p(r.author_count) * 0.3 +
+          Math.log1p(r.cited_by_count) * 0.35,
+      }))
       .sort((a, b) => b.rawScore - a.rawScore);
-
-    this.institutionsCache = { expiresAt: Date.now() + INSTITUTIONS_CACHE_TTL_MS, rows: scored };
-    return scored;
+    this.scored = { source, rows };
+    return rows;
   }
 
   async institutionsMap(query: MapQuery) {
@@ -1152,100 +1192,44 @@ export class WorksService {
     `);
     return rows
       .filter((r) => r.country_code)
-      .map((r) => ({ countryCode: r.country_code as string, workCount: Number(r.work_count) || 0 }));
+      .map((r) => ({
+        countryCode: r.country_code as string,
+        workCount: Number(r.work_count) || 0,
+      }));
   }
 
-  async listInstitutions(params: {
-    search?: string;
-    country?: string;
-    minWorks?: number;
-    limit?: number;
-    offset?: number;
-    /** Comma-separated for multi-column sort, e.g. "country,worksCount". */
-    sortBy?: string;
-    /** Comma-separated, positionally paired with sortBy, e.g. "asc,desc". */
-    sortDir?: string;
-  }) {
-    const where = buildWhere(buildInstitutionConditions(params));
+  async listInstitutions(
+    params: InstitutionFilter & {
+      limit?: number;
+      offset?: number;
+      sortBy?: string;
+      sortDir?: string;
+    },
+  ) {
     const limit = boundedLimit(params.limit, 50, MAX_LIST_LIMIT);
     const offset = boundedOffset(params.offset);
-    const sortColumnMap = {
-      name: 'display_name',
-      worksCount: 'works_count',
-      citedByCount: 'cited_by_count',
-      authorCount: 'author_count',
-      country: 'country_code',
-    } as const;
-    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sortColumnMap, 'worksCount'), sortColumnMap, 'i.institution_id');
-    const join = institutionRealStatsJoin();
-
-    const rows = await this.trino.query<{
-      id: string;
-      name: string;
-      country_code: string | null;
-      works_count: number;
-      cited_by_count: number;
-      author_count: number;
-    }>(`
-      SELECT i.institution_id AS id, i.display_name AS name, ${cleanCountryExpr('i.country_code')} AS country_code,
-        COALESCE(wagg.real_works_count, 0) AS works_count, COALESCE(wagg.real_cited_by_count, 0) AS cited_by_count,
-        COALESCE(ac.author_count, 0) AS author_count
-      FROM ${LAKEHOUSE}.institutions i
-      ${join}
-      ${where}
-      ORDER BY ${orderBy}
-      OFFSET ${offset} LIMIT ${limit}
-    `);
-    const countRows = await this.trino.query<{ total: number }>(`
-      SELECT COUNT(*) AS total FROM ${LAKEHOUSE}.institutions i ${join} ${where}
-    `);
-
-    const items = rows.map((r) => ({
+    const rows = filterInstitutions(
+      await this.sortedInstitutions(params.sortBy, params.sortDir),
+      params,
+    );
+    const items = rows.slice(offset, offset + limit).map((r) => ({
       id: r.id,
       name: r.name,
       countryCode: r.country_code ?? '',
-      workCount: Number(r.works_count),
-      authorCount: Number(r.author_count),
-      citationCount: Number(r.cited_by_count),
+      workCount: r.works_count,
+      authorCount: r.author_count,
+      citationCount: r.cited_by_count,
     }));
-    return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+    return { items, total: rows.length, limit, offset };
   }
 
-  async exportInstitutionsCsv(params: {
-    search?: string;
-    country?: string;
-    minWorks?: number;
-    sortBy?: string;
-    sortDir?: string;
-  }): Promise<string> {
-    const where = buildWhere(buildInstitutionConditions(params));
-    const join = institutionRealStatsJoin();
-    const sortColumnMap = {
-      name: 'display_name',
-      worksCount: 'works_count',
-      citedByCount: 'cited_by_count',
-      authorCount: 'author_count',
-      country: 'country_code',
-    } as const;
-    const orderBy = orderByClause(parseSortSpecs(params.sortBy, params.sortDir, sortColumnMap, 'worksCount'), sortColumnMap, 'i.institution_id');
-
-    const rows = await this.trino.query<{
-      name: string;
-      country_code: string | null;
-      works_count: number;
-      cited_by_count: number;
-      author_count: number;
-    }>(`
-      SELECT i.display_name AS name, ${cleanCountryExpr('i.country_code')} AS country_code,
-        COALESCE(wagg.real_works_count, 0) AS works_count, COALESCE(wagg.real_cited_by_count, 0) AS cited_by_count,
-        COALESCE(ac.author_count, 0) AS author_count
-      FROM ${LAKEHOUSE}.institutions i
-      ${join}
-      ${where}
-      ORDER BY ${orderBy}
-      LIMIT ${INSTITUTION_EXPORT_ROW_CAP}
-    `);
-
+  async exportInstitutionsCsv(
+    params: InstitutionFilter & { sortBy?: string; sortDir?: string },
+  ): Promise<string> {
+    const rows = filterInstitutions(
+      await this.sortedInstitutions(params.sortBy, params.sortDir),
+      params,
+    ).slice(0, INSTITUTION_EXPORT_ROW_CAP);
     const header = ['Name', 'Country', 'Works', 'Citations', 'Authors'];
     const lines = rows.map((r) =>
       [
@@ -1305,7 +1289,10 @@ export class WorksService {
     };
   }
 
-  async institutionAuthors(institutionId: string, params: { limit?: number; offset?: number } = {}) {
+  async institutionAuthors(
+    institutionId: string,
+    params: { limit?: number; offset?: number } = {},
+  ) {
     const limit = boundedLimit(params.limit, 25, 200);
     const offset = boundedOffset(params.offset);
     const where = `WHERE wi.institution_id = ${sqlString(institutionId)} AND ${realWorkFilterExpr('w.title')}`;

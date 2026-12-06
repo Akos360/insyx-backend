@@ -1,13 +1,23 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
 import type { AccessTokenPayload } from './auth.types';
+import { IS_PUBLIC } from './public.decorator';
 
 @Injectable()
 export class AuthGuard implements CanActivate {
-  constructor(private readonly jwt: JwtService) {}
+  constructor(
+    private readonly jwt: JwtService,
+    private readonly reflector: Reflector = new Reflector(),
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    const handlers = [context.getHandler?.(), context.getClass?.()].filter(
+      (h): h is NonNullable<typeof h> => !!h,
+    );
+    if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, handlers)) return true;
+
     const req = context.switchToHttp().getRequest<Request & { user?: AccessTokenPayload }>();
     const token = req.cookies?.['access_token'] as string | undefined;
     if (!token) throw new UnauthorizedException('Not authenticated');

@@ -7,6 +7,7 @@ import type { App } from 'supertest/types';
 import { WorksController } from './works.controller';
 import { WorksService } from './works.service';
 import { WorksCacheInterceptor } from './works-cache.interceptor';
+import { AuthGuard } from '../auth/auth.guard';
 
 describe('WorksController response caching', () => {
   let app: INestApplication<App>;
@@ -32,7 +33,11 @@ describe('WorksController response caching', () => {
       imports: [CacheModule.register({ ttl: 5 * 60 * 1000, stores: new LruMap(500) })],
       controllers: [WorksController],
       providers: [{ provide: WorksService, useValue: service }, WorksCacheInterceptor],
-    }).compile();
+    })
+      // login is covered by works-auth.integration.spec.ts; this suite is about caching
+      .overrideGuard(AuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     app = moduleFixture.createNestApplication();
     await app.init();
@@ -72,7 +77,7 @@ describe('WorksController response caching', () => {
     expect(second.text).toBe('id,title\n1,Example');
   });
 
-  it('never caches /works/authors/export, and the route isn\'t shadowed by authors/:authorId', async () => {
+  it("never caches /works/authors/export, and the route isn't shadowed by authors/:authorId", async () => {
     const first = await request(app.getHttpServer()).get('/works/authors/export').expect(200);
     const second = await request(app.getHttpServer()).get('/works/authors/export').expect(200);
     expect(service.exportAuthorsCsv).toHaveBeenCalledTimes(2);
@@ -81,7 +86,7 @@ describe('WorksController response caching', () => {
     expect(second.text).toBe('Name\nJane Doe');
   });
 
-  it('never caches /works/institutions/export, and the route isn\'t shadowed by institutions/:id', async () => {
+  it("never caches /works/institutions/export, and the route isn't shadowed by institutions/:id", async () => {
     const first = await request(app.getHttpServer()).get('/works/institutions/export').expect(200);
     const second = await request(app.getHttpServer()).get('/works/institutions/export').expect(200);
     expect(service.exportInstitutionsCsv).toHaveBeenCalledTimes(2);
