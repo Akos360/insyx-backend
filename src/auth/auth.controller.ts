@@ -12,6 +12,7 @@ import { GoogleAuthDto } from './dto/google-auth.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { VerifyEmailDto } from './dto/verify-email.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { REFRESH_COOKIE_PATH } from '../common/api-version';
 
@@ -42,16 +43,35 @@ export class AuthController {
 
   @Throttle(AUTH_THROTTLE)
   @Post('register')
-  @ApiOperation({ summary: 'Create an account and start a session' })
-  async register(
-    @Body() dto: RegisterDto,
+  @ApiOperation({ summary: 'Create an account and email a verification link (no session until verified)' })
+  async register(@Body() dto: RegisterDto): Promise<{ verificationRequired: true; email: string }> {
+    const user = await this.auth.register(dto.email, dto.password);
+    return { verificationRequired: true, email: user.email };
+  }
+
+  @Throttle(AUTH_THROTTLE)
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Confirm an email from its verification link and start a session' })
+  async verifyEmail(
+    @Body() dto: VerifyEmailDto,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthUserResponse> {
-    const user = await this.auth.register(dto.email, dto.password);
+    const user = await this.auth.verifyEmail(dto.token);
     const { accessToken, refreshToken } = await this.auth.issueTokens(user);
     setAuthCookies(req, res, accessToken, refreshToken);
     return { id: user.id, email: user.email, name: user.name, affiliation: user.affiliation };
+  }
+
+  @Throttle(AUTH_THROTTLE)
+  @Post('resend-verification')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Send a new verification link' })
+  async resendVerification(@Body() dto: ForgotPasswordDto): Promise<{ message: string }> {
+    await this.auth.resendVerification(dto.email);
+    // Same response for every address — prevents account enumeration.
+    return { message: 'If that account still needs confirming, a new link has been sent.' };
   }
 
   @Throttle(AUTH_THROTTLE)

@@ -2,6 +2,7 @@ import { randomBytes, createHash } from 'crypto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -20,6 +21,13 @@ const BCRYPT_ROUNDS = 10;
 // Same message for unknown email and wrong password, so login never reveals whether an account exists.
 const INVALID_CREDENTIALS = 'Invalid email or password';
 const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+const VERIFY_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+/** Error code the frontend matches to offer "resend the verification email". */
+export const EMAIL_NOT_VERIFIED = 'EMAIL_NOT_VERIFIED';
+
+function hashToken(rawToken: string): string {
+  return createHash('sha256').update(rawToken).digest('hex');
+}
 
 @Injectable()
 export class AuthService {
@@ -57,7 +65,33 @@ export class AuthService {
     if (existing) throw new ConflictException('Email already registered');
 
     const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-    return this.users.create(email, passwordHash);
+    const user = await this.users.create(email, passwordHash);
+    await this.sendVerification(user.id, user.email);
+    return user;
+  }
+
+  /** Emails a fresh single-use link; a newer link replaces the older one. */
+  private async sendVerification(userId: string, email: string): Promise<void> {
+    const rawToken = randomBytes(32).toString('hex');
+    await this.users.setVerifyToken(userId, hashToken(rawToken), new Date(Date.now() + VERIFY_TOKEN_TTL_MS));
+    const frontendUrl = this.config.get<string>('FRONTEND_URL', 'http://127.0.0.1:8081');
+    await this.mailer.sendVerificationEmail(email, `${frontendUrl}/verify-email?token=${rawToken}`);
+  }
+
+  async verifyEmail(rawToken: string): Promise<User> {
+    const user = await this.users.findByVerifyTokenHash(hashToken(rawToken));
+    if (!user || !user.verifyTokenExpiresAt || user.verifyTokenExpiresAt.getTime() < Date.now()) {
+      throw new BadRequestException('This verification link is invalid or has expired');
+    }
+    await this.users.markEmailVerified(user.id);
+    return { ...user, emailVerified: true, verifyTokenHash: null, verifyTokenExpiresAt: null };
+  }
+
+  // Resolves the same way whether or not the email exists or is already verified, to prevent account enumeration.
+  async resendVerification(email: string): Promise<void> {
+    const user = await this.users.findByEmail(email);
+    if (!user || user.emailVerified) return;
+    await this.sendVerification(user.id, user.email);
   }
 
   async validateCredentials(email: string, password: string): Promise<User> {
@@ -70,6 +104,11 @@ export class AuthService {
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) throw new UnauthorizedException(INVALID_CREDENTIALS);
 
+    // Checked only after the password, so it can't be used to probe which emails exist.
+    if (!user.emailVerified) {
+      throw new ForbiddenException({ message: 'Confirm your email first: open the link we sent you.', code: EMAIL_NOT_VERIFIED });
+    }
+
     return user;
   }
 
@@ -79,7 +118,7 @@ export class AuthService {
     if (!user) return;
 
     const rawToken = randomBytes(32).toString('hex');
-    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+    const tokenHash = hashToken(rawToken);
     const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
     await this.users.setResetToken(user.id, tokenHash, expiresAt);
 
@@ -89,8 +128,7 @@ export class AuthService {
   }
 
   async resetPassword(rawToken: string, newPassword: string): Promise<User> {
-    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
-    const user = await this.users.findByResetTokenHash(tokenHash);
+    const user = await this.users.findByResetTokenHash(hashToken(rawToken));
     if (!user || !user.resetTokenExpiresAt || user.resetTokenExpiresAt.getTime() < Date.now()) {
       throw new BadRequestException('This reset link is invalid or has expired');
     }
@@ -98,9 +136,11 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
     await this.users.updatePassword(user.id, passwordHash);
     await this.users.clearResetToken(user.id);
+    // The reset link reached this inbox, which proves the address too.
+    if (!user.emailVerified) await this.users.markEmailVerified(user.id);
     this.revokeRefreshTokens(user.id);
 
-    return { ...user, passwordHash };
+    return { ...user, passwordHash, emailVerified: true };
   }
 
   async loginWithGoogle(idToken: string): Promise<User> {
@@ -222,6 +262,8 @@ export class AuthService {
     });
 
     const updated = await this.users.findById(userId);
+    // A changed address is unverified until its new owner confirms it (needed for the next login).
+    if (updated && !updated.emailVerified) await this.sendVerification(updated.id, updated.email);
     return toAuthUser(updated!);
   }
 }

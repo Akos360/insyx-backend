@@ -40,6 +40,13 @@ export class User {
   @Column({ type: 'timestamptz', nullable: true })
   resetTokenExpiresAt: Date | null;
 
+  // Email-verification link token, hashed like the reset token.
+  @Column({ type: 'varchar', nullable: true })
+  verifyTokenHash: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  verifyTokenExpiresAt: Date | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

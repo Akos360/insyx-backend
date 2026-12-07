@@ -34,5 +34,6 @@ const RESPONSE_CACHE_MAX_ENTRIES = 500;
   ],
   controllers: [WorksController],
   providers: [WorksService, WorksCacheInterceptor],
+  exports: [WorksService],
 })
 export class WorksModule {}

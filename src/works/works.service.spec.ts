@@ -6,6 +6,7 @@ import {
   extractMatchSnippet,
   realWorkFilterExpr,
 } from './works.service';
+import { poolCondition, MAX_POOL_IDS } from './works.service';
 import { TrinoService } from '../database/trino.service';
 
 // trino-client has no parameter binding API, so escaping is the actual injection defense —
@@ -1055,5 +1056,43 @@ describe('WorksService institution locations', () => {
     trino.query.mockResolvedValue([]);
     await service.workInstitutions("W1' OR '1'='1");
     expect(trino.query.mock.calls[0][0]).toContain("WHERE wi.work_id = 'W1'' OR ''1''=''1'");
+  });
+
+  it('citationsByApcBand buckets APC into fixed bands and labels each row', async () => {
+    trino.query.mockResolvedValue([
+      { band_index: 0, paper_count: 3, avg_citations: 5, median_citations: 2 },
+      { band_index: 4, paper_count: 1, avg_citations: 9, median_citations: 9 },
+    ]);
+    const rows = await service.citationsByApcBand({ yearFrom: 2015 });
+    const sql = trino.query.mock.calls[0][0] as string;
+    expect(sql).toContain('apc_usd IS NOT NULL');
+    expect(sql).toContain('WHEN apc_usd < 500 THEN 0');
+    expect(sql).toContain('ELSE 4 END');
+    expect(rows.map((r) => r.band)).toEqual(['< $500', '≥ $3,500']);
+  });
+
+  describe('research pool', () => {
+    it('is the union of picked ids (escaped) and the saved filters', async () => {
+      const query = jest.fn(async (_sql: string) => []);
+      const svc = new WorksService({ query } as unknown as TrinoService);
+      await svc.statsByYear({
+        yearTo: 2020,
+        pool: { ids: ["W1", "W2' OR '1'='1"], filters: { field: 'AI', is_oa: true } },
+      });
+      const sql = query.mock.calls[0][0];
+      expect(sql).toContain("(id IN ('W1', 'W2'' OR ''1''=''1') OR (field_name = 'AI' AND is_oa = true))");
+      // Outer chart filters still narrow the pool.
+      expect(sql).toContain('publication_year <= 2020');
+    });
+
+    it('an empty pool matches nothing, not the whole corpus', () => {
+      expect(poolCondition({ ids: [], filters: null })).toBe('FALSE');
+      expect(poolCondition({ ids: [], filters: {} })).toBe('FALSE');
+    });
+
+    it(`caps picked ids at ${MAX_POOL_IDS}`, () => {
+      const ids = Array.from({ length: MAX_POOL_IDS + 10 }, (_, i) => `W${i}`);
+      expect(poolCondition({ ids, filters: null }).split(',').length).toBe(MAX_POOL_IDS);
+    });
   });
 });

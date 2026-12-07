@@ -131,6 +131,12 @@ export class WorksController {
     return this.works.apcByPublisher(q);
   }
 
+  @Get('stats/apc-citations')
+  @ApiOperation({ summary: 'Mean and median citations per APC price band' })
+  citationsByApcBand(@Query() q: ChartFilterDto) {
+    return this.works.citationsByApcBand(q);
+  }
+
   // Must come before the generic :id route below, or Nest matches "authors" as a work id.
   @Get('authors')
   @ApiOperation({ summary: 'Search/list authors from the lakehouse, paginated' })

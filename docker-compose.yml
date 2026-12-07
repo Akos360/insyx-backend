@@ -39,9 +39,16 @@ services:
       # Used to build password-reset links (see AuthService.requestPasswordReset).
       FRONTEND_URL: ${FRONTEND_URL:-http://127.0.0.1:8081}
       # Google OAuth Client ID (Identity Services ID-token flow — no secret
-      # needed). Placeholder until a real one is created; see the plan notes
-      # for how. Sign-in with Google won't work until this is a real value.
+      # needed). Must equal the frontend's VITE_GOOGLE_CLIENT_ID, or every Google
+      # sign-in fails with "Invalid Google credential". A changed value needs
+      # `docker compose up -d` (recreate), not `docker start`, which keeps the old env.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-not-configured.apps.googleusercontent.com}
+      # Password-reset emails over SMTP (see .env.example). Empty SMTP_HOST = links are only logged.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
       # Proxy hops in front of the backend whose X-Forwarded-For is trusted, so rate
       # limits apply per real client, not to the proxy's one IP. 1 = the frontend's
       # nginx; 2 if a TLS proxy is later put in front of that nginx.

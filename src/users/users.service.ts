@@ -54,6 +54,18 @@ export class UsersService {
     );
   }
 
+  async setVerifyToken(userId: string, tokenHash: string, expiresAt: Date): Promise<void> {
+    await this.users.update({ id: userId }, { verifyTokenHash: tokenHash, verifyTokenExpiresAt: expiresAt });
+  }
+
+  findByVerifyTokenHash(tokenHash: string): Promise<User | null> {
+    return this.users.findOneBy({ verifyTokenHash: tokenHash });
+  }
+
+  async markEmailVerified(userId: string): Promise<void> {
+    await this.users.update({ id: userId }, { emailVerified: true, verifyTokenHash: null, verifyTokenExpiresAt: null });
+  }
+
   findByResetTokenHash(tokenHash: string): Promise<User | null> {
     return this.users.findOneBy({ resetTokenHash: tokenHash });
   }

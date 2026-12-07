@@ -10,6 +10,11 @@ import { AuthModule } from './auth/auth.module';
 import { User } from './users/user.entity';
 import { CreateUsers1791450000000 } from './migrations/1791450000000-CreateUsers';
 import { AlignUsers1791450000001 } from './migrations/1791450000001-AlignUsers';
+import { EmailVerification1791450000002 } from './migrations/1791450000002-EmailVerification';
+import { CreateResearch1791450000003 } from './migrations/1791450000003-CreateResearch';
+import { ResearchFreezeShare1791450000004 } from './migrations/1791450000004-ResearchFreezeShare';
+import { Research, ResearchItem, ResearchShare } from './research/research.entity';
+import { ResearchModule } from './research/research.module';
 
 // Application accounts stay in PostgreSQL; bibliometric data stays in Trino.
 @Module({
@@ -25,8 +30,8 @@ import { AlignUsers1791450000001 } from './migrations/1791450000001-AlignUsers';
         password: config.get<string>('DB_PASSWORD', 'insyx'),
         database: config.get<string>('DB_NAME', 'insyx'),
         ssl: config.get<string>('DB_SSL') === 'true' ? { rejectUnauthorized: false } : false,
-        entities: [User],
-        migrations: [CreateUsers1791450000000, AlignUsers1791450000001],
+        entities: [User, Research, ResearchItem, ResearchShare],
+        migrations: [CreateUsers1791450000000, AlignUsers1791450000001, EmailVerification1791450000002, CreateResearch1791450000003, ResearchFreezeShare1791450000004],
         migrationsRun: true,
         synchronize: false,
       }),
@@ -35,6 +40,7 @@ import { AlignUsers1791450000001 } from './migrations/1791450000001-AlignUsers';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]),
     WorksModule,
     AuthModule,
+    ResearchModule,
   ],
   controllers: [AppController],
   providers: [

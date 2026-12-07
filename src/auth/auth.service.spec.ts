@@ -1,11 +1,11 @@
-import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import { OAuth2Client } from 'google-auth-library';
 import type { User } from '../users/user.entity';
 import type { UsersService } from '../users/users.service';
-import { AuthService } from './auth.service';
+import { AuthService, EMAIL_NOT_VERIFIED } from './auth.service';
 import type { MailerService } from './mailer.service';
 
 const mockVerifyIdToken = jest.fn();
@@ -26,6 +26,8 @@ function makeUser(overrides: Partial<User> = {}): User {
     googleId: null,
     resetTokenHash: null,
     resetTokenExpiresAt: null,
+    verifyTokenHash: null,
+    verifyTokenExpiresAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -45,9 +47,12 @@ describe('AuthService', () => {
     clearResetToken: jest.Mock;
     updatePassword: jest.Mock;
     updateProfile: jest.Mock;
+    setVerifyToken: jest.Mock;
+    findByVerifyTokenHash: jest.Mock;
+    markEmailVerified: jest.Mock;
   };
   let jwt: { signAsync: jest.Mock; verifyAsync: jest.Mock };
-  let mailer: { sendPasswordResetEmail: jest.Mock };
+  let mailer: { sendPasswordResetEmail: jest.Mock; sendVerificationEmail: jest.Mock };
   let config: { get: jest.Mock };
   let service: AuthService;
 
@@ -65,9 +70,12 @@ describe('AuthService', () => {
       clearResetToken: jest.fn(),
       updatePassword: jest.fn(),
       updateProfile: jest.fn(),
+      setVerifyToken: jest.fn(),
+      findByVerifyTokenHash: jest.fn(),
+      markEmailVerified: jest.fn(),
     };
     jwt = { signAsync: jest.fn(async () => 'signed-token'), verifyAsync: jest.fn() };
-    mailer = { sendPasswordResetEmail: jest.fn() };
+    mailer = { sendPasswordResetEmail: jest.fn(), sendVerificationEmail: jest.fn() };
     config = { get: jest.fn(() => 'test-google-client-id') };
     service = new AuthService(
       users as unknown as UsersService,
@@ -107,7 +115,7 @@ describe('AuthService', () => {
   describe('validateCredentials', () => {
     it('returns the user when the password matches', async () => {
       const passwordHash = await bcrypt.hash('correct-password', 4);
-      users.findByEmail.mockResolvedValue(makeUser({ passwordHash }));
+      users.findByEmail.mockResolvedValue(makeUser({ passwordHash, emailVerified: true }));
 
       const user = await service.validateCredentials('person@example.com', 'correct-password');
       expect(user.email).toBe('person@example.com');
@@ -553,6 +561,71 @@ describe('AuthService', () => {
       await expect(service.updateProfile('ghost', { name: 'X' })).rejects.toBeInstanceOf(
         UnauthorizedException,
       );
+    });
+  });
+
+  describe('email verification', () => {
+    it('register stores a hashed token and emails the verification link', async () => {
+      users.findByEmail.mockResolvedValue(null);
+      users.create.mockResolvedValue(makeUser());
+      await service.register('person@example.com', 'a-long-enough-password');
+      const [, tokenHash] = users.setVerifyToken.mock.calls[0];
+      const [to, url] = mailer.sendVerificationEmail.mock.calls[0];
+      expect(to).toBe('person@example.com');
+      const raw = String(url).match(/token=([0-9a-f]+)/)![1];
+      expect(tokenHash).not.toBe(raw); // only the hash is stored
+      expect(tokenHash).toHaveLength(64);
+    });
+
+    it('rejects login of an unverified account with the EMAIL_NOT_VERIFIED code, after the password check', async () => {
+      const passwordHash = await bcrypt.hash('correct-password', 4);
+      users.findByEmail.mockResolvedValue(makeUser({ passwordHash, emailVerified: false }));
+      const err = await service.validateCredentials('person@example.com', 'correct-password').catch((e) => e);
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toMatchObject({ code: EMAIL_NOT_VERIFIED });
+      // wrong password on an unverified account still gets the generic 401, not the 403
+      await expect(service.validateCredentials('person@example.com', 'wrong')).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('verifyEmail marks a valid token verified', async () => {
+      users.findByVerifyTokenHash.mockResolvedValue(makeUser({ verifyTokenExpiresAt: new Date(Date.now() + 60_000) }));
+      const user = await service.verifyEmail('raw');
+      expect(users.markEmailVerified).toHaveBeenCalledWith('user-1');
+      expect(user.emailVerified).toBe(true);
+    });
+
+    it('verifyEmail rejects an unknown or expired token', async () => {
+      users.findByVerifyTokenHash.mockResolvedValue(null);
+      await expect(service.verifyEmail('raw')).rejects.toBeInstanceOf(BadRequestException);
+      users.findByVerifyTokenHash.mockResolvedValue(makeUser({ verifyTokenExpiresAt: new Date(Date.now() - 1) }));
+      await expect(service.verifyEmail('raw')).rejects.toBeInstanceOf(BadRequestException);
+      expect(users.markEmailVerified).not.toHaveBeenCalled();
+    });
+
+    it('resendVerification sends nothing for unknown or already verified emails', async () => {
+      users.findByEmail.mockResolvedValue(null);
+      await service.resendVerification('nobody@example.com');
+      users.findByEmail.mockResolvedValue(makeUser({ emailVerified: true }));
+      await service.resendVerification('person@example.com');
+      expect(mailer.sendVerificationEmail).not.toHaveBeenCalled();
+      users.findByEmail.mockResolvedValue(makeUser({ emailVerified: false }));
+      await service.resendVerification('person@example.com');
+      expect(mailer.sendVerificationEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('a completed password reset also verifies the email', async () => {
+      users.findByResetTokenHash.mockResolvedValue(makeUser({ resetTokenExpiresAt: new Date(Date.now() + 60_000) }));
+      await service.resetPassword('raw', 'a-new-long-password');
+      expect(users.markEmailVerified).toHaveBeenCalledWith('user-1');
+    });
+
+    it('changing the email sends a verification link to the new address', async () => {
+      users.findById
+        .mockResolvedValueOnce(makeUser({ emailVerified: true }))
+        .mockResolvedValueOnce(makeUser({ email: 'new@example.com', emailVerified: false }));
+      users.findByEmail.mockResolvedValue(null);
+      await service.updateProfile('user-1', { email: 'new@example.com' });
+      expect(mailer.sendVerificationEmail).toHaveBeenCalledWith('new@example.com', expect.stringContaining('/verify-email?token='));
     });
   });
 });

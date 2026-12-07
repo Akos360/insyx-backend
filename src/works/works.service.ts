@@ -43,6 +43,30 @@ export interface WorkFilters {
   sortBy?: string;
   /** Comma-separated, positionally paired with sortBy, e.g. "asc,desc". */
   sortDir?: string;
+  /**
+   * A research's paper pool (see ResearchService). Internal only: never set it
+   * from a request DTO; ValidationPipe's whitelist strips it from HTTP input.
+   */
+  pool?: WorkPool;
+}
+
+/** Hand-picked work ids plus an optional live filter definition; the pool is their union. */
+export interface WorkPool {
+  ids: string[];
+  filters: WorkFilters | null;
+}
+
+/** Upper bound on hand-picked works per research, so the IN (...) list stays a sane query size. */
+export const MAX_POOL_IDS = 5000;
+
+export interface PoolInstitutionRow {
+  id: string;
+  name: string | null;
+  country_code: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  paper_count: number;
+  cited_by_count: number;
 }
 
 export interface Work {
@@ -358,7 +382,28 @@ function buildWorkConditions(filters: WorkFilters): string[] {
     const term = sqlString(`%${filters.search.trim()}%`);
     conditions.push(`(LOWER(title) LIKE LOWER(${term}) OR LOWER(abstract) LIKE LOWER(${term}))`);
   }
+  if (filters.pool) {
+    conditions.push(poolCondition(filters.pool));
+  }
   return conditions;
+}
+
+/**
+ * `(id IN (picked) OR (filter conditions))`: a work is in the pool if it was
+ * picked by hand or matches the research's saved filters. Empty pool = FALSE.
+ */
+export function poolCondition(pool: WorkPool): string {
+  const parts: string[] = [];
+  const ids = pool.ids.slice(0, MAX_POOL_IDS);
+  if (ids.length > 0) parts.push(`id IN (${ids.map(sqlString).join(', ')})`);
+  if (pool.filters) {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { pool: _nested, ...own } = pool.filters;
+    // [0] is the junk-title filter, already in the outer conditions.
+    const filterConds = buildWorkConditions(own).slice(1);
+    if (filterConds.length > 0) parts.push(`(${filterConds.join(' AND ')})`);
+  }
+  return parts.length > 0 ? `(${parts.join(' OR ')})` : 'FALSE';
 }
 
 // Author and institution lists are served from in-memory snapshots of the
@@ -489,6 +534,11 @@ interface ScoredInstitutionRow {
   cited_by_count: number;
   author_count: number;
 }
+
+
+/** Upper bounds (USD, exclusive) of the APC bands; the last band is everything above. */
+const APC_BANDS = [{ below: 500 }, { below: 1500 }, { below: 2500 }, { below: 3500 }];
+const APC_BAND_LABELS = ['< $500', '$500–1,499', '$1,500–2,499', '$2,500–3,499', '≥ $3,500'];
 
 @Injectable()
 export class WorksService implements OnModuleInit {
@@ -855,6 +905,130 @@ export class WorksService implements OnModuleInit {
       ORDER BY paper_count DESC
       LIMIT ${boundedLimit(limit, 15)}
     `);
+  }
+
+  // Citations per APC price band: do pricier journals' papers get cited more?
+  // Raw citations favour older papers, so the median sits beside the mean
+  // (a few highly cited papers drag the mean up) and the filters can pin a year range.
+  async citationsByApcBand(filters: WorkFilters = {}) {
+    const conditions = buildWorkConditions(filters);
+    conditions.push('apc_usd IS NOT NULL');
+    const where = `WHERE ${conditions.join(' AND ')}`;
+    // Bands are fixed constants, never user input, so building the CASE from them is safe.
+    const bandCase =
+      'CASE ' +
+      APC_BANDS.map((b, i) => `WHEN apc_usd < ${b.below} THEN ${i}`).join(' ') +
+      ` ELSE ${APC_BANDS.length} END`;
+    const rows = await this.trino.query<{
+      band_index: number;
+      paper_count: number;
+      avg_citations: number;
+      median_citations: number;
+    }>(`
+      SELECT
+        ${bandCase}                                  AS band_index,
+        COUNT(*)                                     AS paper_count,
+        AVG(cited_by_count)                          AS avg_citations,
+        APPROX_PERCENTILE(cited_by_count, 0.5)       AS median_citations
+      FROM ${LAKEHOUSE}.works
+      ${where}
+      GROUP BY ${bandCase}
+      ORDER BY band_index
+    `);
+    return rows.map((r) => ({ ...r, band: APC_BAND_LABELS[r.band_index] }));
+  }
+
+  /** The pool's work ids (for freezing a snapshot); at most `cap` + 1, so the caller can tell it overflowed. */
+  async poolIds(pool: WorkPool, cap = MAX_POOL_IDS): Promise<string[]> {
+    const rows = await this.trino.query<{ id: string }>(`
+      SELECT id FROM ${LAKEHOUSE}.works
+      WHERE ${buildWorkConditions({ pool }).join(' AND ')}
+      ORDER BY id
+      LIMIT ${Math.floor(cap) + 1}
+    `);
+    return rows.map((r) => r.id);
+  }
+
+  /** What a BibTeX entry needs, for every pool work (capped like the CSV export). */
+  async poolCitations(pool: WorkPool) {
+    return this.trino.query<{
+      id: string;
+      title: string;
+      authors: string | null;
+      publication_year: number | null;
+      source_name: string | null;
+      doi: string | null;
+      oa_url: string | null;
+    }>(`
+      SELECT id, title, authors, publication_year, source_name, doi, oa_url
+      FROM ${LAKEHOUSE}.works
+      WHERE ${buildWorkConditions({ pool }).join(' AND ')}
+      ORDER BY cited_by_count DESC, id
+      LIMIT ${EXPORT_ROW_CAP}
+    `);
+  }
+
+  /** One page of a research pool's works, most cited first, with the pool's total size. */
+  async poolWorks(pool: WorkPool, limit?: number, offset = 0) {
+    const where = `WHERE ${buildWorkConditions({ pool }).join(' AND ')}`;
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    // Sequential, not Promise.all: concurrent queries on the shared client drop rows (see CLAUDE.md).
+    const countRows = await this.trino.query<{ total: number }>(
+      `SELECT COUNT(*) AS total FROM ${LAKEHOUSE}.works ${where}`,
+    );
+    const items = await this.trino.query<{
+      id: string;
+      title: string;
+      publication_year: number | null;
+      cited_by_count: number;
+      is_oa: boolean | null;
+      type: string | null;
+      source_name: string | null;
+    }>(`
+      SELECT id, title, publication_year, cited_by_count, is_oa, type, source_name
+      FROM ${LAKEHOUSE}.works
+      ${where}
+      ORDER BY cited_by_count DESC, id
+      OFFSET ${safeOffset} LIMIT ${boundedLimit(limit, 50, 1000)}
+    `);
+    return { total: Number(countRows[0]?.total ?? 0), items };
+  }
+
+  /**
+   * Institutions behind a research pool's works (for the research map), plus
+   * the `extraIds` institutions (saved to the research directly) even when no
+   * pool work is theirs. (institution, work) pairs are deduped first, as in
+   * institutionRealStatsJoin, so citations aren't multiplied by co-authors.
+   */
+  async poolInstitutions(pool: WorkPool, extraIds: string[] = []) {
+    const where = `WHERE ${buildWorkConditions({ pool }).join(' AND ')}`;
+    const fromPool = await this.trino.query<PoolInstitutionRow>(`
+      SELECT i.institution_id AS id, i.display_name AS name, ${cleanCountryExpr('i.country_code')} AS country_code,
+        i.latitude, i.longitude, COUNT(*) AS paper_count, COALESCE(SUM(pw.cited_by_count), 0) AS cited_by_count
+      FROM (
+        SELECT DISTINCT wi.institution_id, wi.work_id
+        FROM ${LAKEHOUSE}.work_institutions wi
+        WHERE wi.work_id IN (SELECT id FROM ${LAKEHOUSE}.works ${where})
+      ) pairs
+      JOIN (SELECT id, cited_by_count FROM ${LAKEHOUSE}.works ${where}) pw ON pw.id = pairs.work_id
+      JOIN ${LAKEHOUSE}.institutions i ON i.institution_id = pairs.institution_id
+      GROUP BY i.institution_id, i.display_name, i.country_code, i.latitude, i.longitude
+      ORDER BY paper_count DESC
+      LIMIT 2000
+    `);
+    const have = new Set(fromPool.map((r) => r.id));
+    const missing = extraIds.filter((id) => !have.has(id)).slice(0, 500);
+    const extra = missing.length === 0 ? [] : await this.trino.query<PoolInstitutionRow>(`
+      SELECT institution_id AS id, display_name AS name, ${cleanCountryExpr('country_code')} AS country_code,
+        latitude, longitude, 0 AS paper_count, 0 AS cited_by_count
+      FROM ${LAKEHOUSE}.institutions
+      WHERE institution_id IN (${missing.map(sqlString).join(', ')})
+    `);
+    return [...fromPool, ...extra]
+      .map((r) => ({ ...r, paper_count: Number(r.paper_count) || 0, cited_by_count: Number(r.cited_by_count) || 0 }))
+      .map(withSeededCoords)
+      .filter((r) => r.latitude !== null && r.longitude !== null)
+      .map((r) => ({ ...r, latitude: Number(r.latitude), longitude: Number(r.longitude) }));
   }
 
   async oaRatioByYear(filters: WorkFilters = {}) {

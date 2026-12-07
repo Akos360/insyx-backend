@@ -40,6 +40,24 @@ REST API for Insyx — a Science-of-Science Explorer. Built with NestJS and Type
 | GET | `/works/stats/scatter` | Year-vs-citations scatter data |
 | GET | `/works/stats/field-period` | Field activity across time periods |
 | GET | `/works/stats/oa-ratio` | Open-access ratio by year |
+| GET | `/works/stats/apc-citations` | Mean/median citations per APC price band |
+
+Research workspaces (login required). Reads are open to the owner and to accounts it is shared with; writes are owner-only; anyone else gets a 404. A research's paper pool is its hand-picked works plus every work matching its saved filters; see `notes/RESEARCH_PLAN.md` in the workspace root.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET / POST | `/research` | List my researches (with item counts) / create one |
+| GET / PATCH / DELETE | `/research/:id` | Detail with items / rename, description, notes, pool filters / delete |
+| POST | `/research/:id/items` | Save a work, author or institution (idempotent) |
+| PATCH / DELETE | `/research/:id/items/:itemId` | Item note / remove |
+| GET | `/research/:id/works` | The pool's works, most cited first, paged |
+| GET | `/research/:id/stats/:series` | Any `/works/stats/*` series over the pool |
+| GET | `/research/:id/institutions` | The pool's institutions with coordinates (map) |
+| POST / DELETE | `/research/:id/freeze` | Freeze the pool to a fixed snapshot of its paper ids (max 5,000) / unfreeze |
+| GET / POST | `/research/:id/shares` | Who it is shared with / share read-only with an existing account `{email}` |
+| DELETE | `/research/:id/shares/:userId` | Stop sharing |
+| GET | `/research/:id/export.csv` | The pool as CSV |
+| GET | `/research/:id/citations` | Per-paper fields for BibTeX (the frontend builds the `.bib`) |
 | GET | `/works/authors` | Searchable, paginated author list |
 | GET | `/works/authors/:authorId` | Single author detail + their works |
 | GET | `/works/institutions/map` | Zoom/bbox-scoped GeoJSON using stored institution coordinates |
@@ -71,7 +89,9 @@ function, matching how map zoom itself is already a log2 scale of resolution.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/auth/register` | Create an account and start a session |
+| POST | `/auth/register` | Create an account and email a confirmation link (no session until confirmed) |
+| POST | `/auth/verify-email` | Confirm the email from that link, then auto-login |
+| POST | `/auth/resend-verification` | Send a new confirmation link |
 | POST | `/auth/login` | Log in and start a session |
 | POST | `/auth/logout` | Clear the current session |
 | POST | `/auth/refresh` | Exchange the refresh cookie for a new access token |
@@ -148,7 +168,7 @@ Required env vars (see `.env.example`): `JWT_SECRET`, `FRONTEND_URL` (used to bu
 ## Security
 
 - Login required: every `/v1/works/*` route needs a valid session (`AuthGuard` on `WorksController`); only `/v1/works/health` is public (`@Public()`), for monitoring.
-- Rate limiting: 300 req/min globally, tightened to 5 req/min on `/auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/google`
+- Rate limiting: 300 req/min globally, tightened to 5 req/min on `/auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/google`, `/auth/verify-email`, `/auth/resend-verification`
 - `helmet` security headers (CSP relaxed only for Swagger UI's own inline scripts/styles at `/api`)
 - Forced HTTPS behind a reverse proxy (`x-forwarded-proto`-aware; doesn't break unproxied local dev)
 - All Trino queries are built with explicit string-escaping (`trino-client` has no parameterized-query API) — covered by a dedicated SQL-injection regression suite (`works.service.spec.ts`)
