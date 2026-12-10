@@ -1,0 +1,89 @@
+# CI on every push/PR to main (GitHub-hosted runner); CD to the server PC on
+# pushes to main, through a self-hosted runner installed on that PC (it polls
+# GitHub, so the server needs no open inbound port). Setup: runner label insyx-server + repo vars DEPLOY_ENABLED, DEPLOY_DIR.
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # A newer push to the same branch makes the older CI run pointless.
+    concurrency:
+      group: ci-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20 # same as the Dockerfile
+          cache: npm
+
+      - run: npm ci
+
+      # Report-only until the existing lint debt (mostly prettier formatting) is cleaned up.
+      - name: Lint (report only)
+        run: npx eslint "{src,apps,libs,test}/**/*.ts"
+        continue-on-error: true
+
+      - name: Type check (including tests)
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Unit tests
+        run: npm test -- --ci
+
+      - name: Build
+        run: npm run build
+
+      # The production image is what actually ships; some breakage only shows here.
+      - name: Docker image builds
+        run: docker build -t insyx-backend:ci .
+
+  deploy:
+    name: Deploy to the server PC
+    needs: ci
+    # Off until the runner exists: set repo variable DEPLOY_ENABLED=true.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: [self-hosted, insyx-server]
+    timeout-minutes: 30
+    # Never cancel a deploy halfway through `docker compose up`; queue the next one.
+    concurrency:
+      group: deploy-backend
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ vars.DEPLOY_DIR }}
+    steps:
+      # The deployed checkout keeps its own untracked .env (secrets never come from git).
+      # reset --hard drops any manual edits to tracked files on the server.
+      - name: Update the deployed checkout to this commit
+        run: |
+          git fetch origin main
+          git reset --hard "${{ github.sha }}"
+
+      # `up -d --build` recreates the container, so .env changes apply too (docker start would not).
+      # Migrations run on startup.
+      - name: Rebuild and restart
+        run: docker compose up -d --build
+
+      - name: Health check
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/v1/works/health > /dev/null; then
+              echo "Backend healthy"; exit 0
+            fi
+            sleep 5
+          done
+          echo "Backend did not become healthy in time"; docker logs --tail 80 insyx-backend; exit 1
