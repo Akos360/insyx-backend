@@ -14,6 +14,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import type { AccessTokenPayload } from '../auth/auth.types';
@@ -148,6 +149,9 @@ export class ResearchController {
     return this.research.listShares(req.user!.sub, id);
   }
 
+  // The answer says whether an email has an account, so keep the rate low
+  // enough that checking a list of emails is impractical.
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post(':id/shares')
   @ApiOperation({ summary: 'Give another Insyx account read-only access' })
   share(
