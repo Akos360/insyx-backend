@@ -1,53 +1,92 @@
 import { Type } from 'class-transformer';
 import {
-  IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateNested,
+  IsBoolean,
+  IsEmail,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
 } from 'class-validator';
 import type { ResearchItemKind } from '../research.entity';
 
 /** The live filter half of a pool. Same limits as the chart filters (ChartFilterDto). */
 export class ResearchFiltersDto {
-  @IsOptional() @IsString() @MaxLength(200)
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
   domain?: string;
 
-  @IsOptional() @IsInt() @Min(1800) @Max(2200)
+  @IsOptional()
+  @IsInt()
+  @Min(1800)
+  @Max(2200)
   yearFrom?: number;
 
-  @IsOptional() @IsInt() @Min(1800) @Max(2200)
+  @IsOptional()
+  @IsInt()
+  @Min(1800)
+  @Max(2200)
   yearTo?: number;
 
-  @IsOptional() @IsString() @MaxLength(200)
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
   field?: string;
 
-  @IsOptional() @IsBoolean()
+  @IsOptional()
+  @IsBoolean()
   is_oa?: boolean;
 
-  @IsOptional() @IsString() @MaxLength(200)
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
   search?: string;
 }
 
 export class CreateResearchDto {
-  @IsString() @MinLength(1) @MaxLength(200)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
   name: string;
 
-  @IsOptional() @IsString() @MaxLength(2000)
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
   description?: string;
 
-  @IsOptional() @ValidateNested() @Type(() => ResearchFiltersDto)
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ResearchFiltersDto)
   filters?: ResearchFiltersDto | null;
 }
 
 export class UpdateResearchDto {
-  @IsOptional() @IsString() @MinLength(1) @MaxLength(200)
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
   name?: string;
 
-  @IsOptional() @IsString() @MaxLength(2000)
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
   description?: string | null;
 
-  @IsOptional() @IsString() @MaxLength(100_000)
+  @IsOptional()
+  @IsString()
+  @MaxLength(100_000)
   notes?: string | null;
 
   /** null clears the filter half (pool = hand-picked works only). */
-  @IsOptional() @ValidateNested() @Type(() => ResearchFiltersDto)
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ResearchFiltersDto)
   filters?: ResearchFiltersDto | null;
 }
 
@@ -58,27 +97,42 @@ export class AddResearchItemDto {
   kind: ResearchItemKind;
 
   // Lakehouse ids (OpenAlex-style, e.g. W123 or a URL); escaped again before any SQL.
-  @IsString() @MinLength(1) @MaxLength(200) @Matches(/^[A-Za-z0-9_:/.\-]+$/)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  @Matches(/^[A-Za-z0-9_:/.-]+$/)
   refId: string;
 
-  @IsString() @MinLength(1) @MaxLength(500)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(500)
   label: string;
 }
 
 export class UpdateResearchItemDto {
-  @IsOptional() @IsString() @MaxLength(20_000)
+  @IsOptional()
+  @IsString()
+  @MaxLength(20_000)
   note?: string | null;
 }
 
 export class PoolWorksQueryDto {
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000)
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
   limit?: number;
 
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0)
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   offset?: number;
 }
 
 export class ShareResearchDto {
-  @IsEmail() @MaxLength(254)
+  @IsEmail()
+  @MaxLength(254)
   email: string;
 }

@@ -43,14 +43,21 @@ export function parseSortSpecs(
  * `tiebreaker` is the row's unique key: without it, rows with equal sort values
  * (e.g. thousands of works with 0 citations) come back in no fixed order, so
  * OFFSET paging can repeat or skip rows between pages. */
-export function orderByClause(specs: SortSpec[], columnMap: Record<string, string>, tiebreaker: string): string {
+export function orderByClause(
+  specs: SortSpec[],
+  columnMap: Record<string, string>,
+  tiebreaker: string,
+): string {
   return [...specs.map((s) => `${columnMap[s.key]} ${s.dir}`), tiebreaker].join(', ');
 }
 
 /** Builds a JS comparator from SortSpecs for cases that can't be sorted in SQL
  * (e.g. a value computed after the query, like h-index) — `accessors` maps the
  * same sort keys to a function reading that field off a result row. */
-export function compareBySpecs<T>(specs: SortSpec[], accessors: Record<string, (row: T) => string | number>) {
+export function compareBySpecs<T>(
+  specs: SortSpec[],
+  accessors: Record<string, (row: T) => string | number>,
+) {
   return (a: T, b: T): number => {
     for (const spec of specs) {
       const accessor = accessors[spec.key];

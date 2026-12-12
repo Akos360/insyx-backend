@@ -1,8 +1,12 @@
-import { BadRequestException, ConflictException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
-import { OAuth2Client } from 'google-auth-library';
 import type { User } from '../users/user.entity';
 import type { UsersService } from '../users/users.service';
 import { AuthService, EMAIL_NOT_VERIFIED } from './auth.service';
@@ -13,8 +17,14 @@ jest.mock('google-auth-library', () => ({
   OAuth2Client: jest.fn().mockImplementation(() => ({ verifyIdToken: mockVerifyIdToken })),
 }));
 
+// Stand-in for the users.tokenVersion column: incrementTokenVersion() raises it, makeUser() reads it.
+let tokenVersions: Record<string, number> = {};
+
 function makeUser(overrides: Partial<User> = {}): User {
   return {
+    get tokenVersion() {
+      return tokenVersions[this.id] ?? 0;
+    },
     id: 'user-1',
     email: 'person@example.com',
     name: null,
@@ -38,6 +48,7 @@ describe('AuthService', () => {
   let users: {
     findByEmail: jest.Mock;
     findById: jest.Mock;
+    incrementTokenVersion: jest.Mock;
     create: jest.Mock;
     findByGoogleId: jest.Mock;
     createFromGoogle: jest.Mock;
@@ -57,6 +68,7 @@ describe('AuthService', () => {
   let service: AuthService;
 
   beforeEach(() => {
+    tokenVersions = {};
     mockVerifyIdToken.mockReset();
     users = {
       findByEmail: jest.fn(),
@@ -73,6 +85,9 @@ describe('AuthService', () => {
       setVerifyToken: jest.fn(),
       findByVerifyTokenHash: jest.fn(),
       markEmailVerified: jest.fn(),
+      incrementTokenVersion: jest.fn(async (id: string) => {
+        tokenVersions[id] = (tokenVersions[id] ?? 0) + 1;
+      }),
     };
     jwt = { signAsync: jest.fn(async () => 'signed-token'), verifyAsync: jest.fn() };
     mailer = { sendPasswordResetEmail: jest.fn(), sendVerificationEmail: jest.fn() };
@@ -161,7 +176,8 @@ describe('AuthService', () => {
     });
 
     it('embeds the user’s current token version in the refresh payload', async () => {
-      service.revokeRefreshTokens('user-1'); // version is now 1
+      await service.revokeRefreshTokens('user-1'); // version is now 1
+      users.findById.mockResolvedValue(makeUser());
       await service.issueTokens(makeUser());
 
       expect(jwt.signAsync).toHaveBeenCalledWith(
@@ -215,7 +231,7 @@ describe('AuthService', () => {
     });
 
     it('rejects a token issued under an older, revoked version', async () => {
-      service.revokeRefreshTokens('user-1'); // version is now 1
+      await service.revokeRefreshTokens('user-1'); // version is now 1
       jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 0 });
 
       await expect(service.refreshAccessToken('a-stale-refresh-jwt')).rejects.toBeInstanceOf(
@@ -224,7 +240,7 @@ describe('AuthService', () => {
     });
 
     it('accepts a token issued under the current version after a revocation', async () => {
-      service.revokeRefreshTokens('user-1'); // version is now 1
+      await service.revokeRefreshTokens('user-1'); // version is now 1
       jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', type: 'refresh', v: 1 });
       users.findById.mockResolvedValue(makeUser());
 
@@ -580,15 +596,21 @@ describe('AuthService', () => {
     it('rejects login of an unverified account with the EMAIL_NOT_VERIFIED code, after the password check', async () => {
       const passwordHash = await bcrypt.hash('correct-password', 4);
       users.findByEmail.mockResolvedValue(makeUser({ passwordHash, emailVerified: false }));
-      const err = await service.validateCredentials('person@example.com', 'correct-password').catch((e) => e);
+      const err = await service
+        .validateCredentials('person@example.com', 'correct-password')
+        .catch((e) => e);
       expect(err).toBeInstanceOf(ForbiddenException);
       expect(err.getResponse()).toMatchObject({ code: EMAIL_NOT_VERIFIED });
       // wrong password on an unverified account still gets the generic 401, not the 403
-      await expect(service.validateCredentials('person@example.com', 'wrong')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(
+        service.validateCredentials('person@example.com', 'wrong'),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
     it('verifyEmail marks a valid token verified', async () => {
-      users.findByVerifyTokenHash.mockResolvedValue(makeUser({ verifyTokenExpiresAt: new Date(Date.now() + 60_000) }));
+      users.findByVerifyTokenHash.mockResolvedValue(
+        makeUser({ verifyTokenExpiresAt: new Date(Date.now() + 60_000) }),
+      );
       const user = await service.verifyEmail('raw');
       expect(users.markEmailVerified).toHaveBeenCalledWith('user-1');
       expect(user.emailVerified).toBe(true);
@@ -597,7 +619,9 @@ describe('AuthService', () => {
     it('verifyEmail rejects an unknown or expired token', async () => {
       users.findByVerifyTokenHash.mockResolvedValue(null);
       await expect(service.verifyEmail('raw')).rejects.toBeInstanceOf(BadRequestException);
-      users.findByVerifyTokenHash.mockResolvedValue(makeUser({ verifyTokenExpiresAt: new Date(Date.now() - 1) }));
+      users.findByVerifyTokenHash.mockResolvedValue(
+        makeUser({ verifyTokenExpiresAt: new Date(Date.now() - 1) }),
+      );
       await expect(service.verifyEmail('raw')).rejects.toBeInstanceOf(BadRequestException);
       expect(users.markEmailVerified).not.toHaveBeenCalled();
     });
@@ -614,7 +638,9 @@ describe('AuthService', () => {
     });
 
     it('a completed password reset also verifies the email', async () => {
-      users.findByResetTokenHash.mockResolvedValue(makeUser({ resetTokenExpiresAt: new Date(Date.now() + 60_000) }));
+      users.findByResetTokenHash.mockResolvedValue(
+        makeUser({ resetTokenExpiresAt: new Date(Date.now() + 60_000) }),
+      );
       await service.resetPassword('raw', 'a-new-long-password');
       expect(users.markEmailVerified).toHaveBeenCalledWith('user-1');
     });
@@ -625,7 +651,10 @@ describe('AuthService', () => {
         .mockResolvedValueOnce(makeUser({ email: 'new@example.com', emailVerified: false }));
       users.findByEmail.mockResolvedValue(null);
       await service.updateProfile('user-1', { email: 'new@example.com' });
-      expect(mailer.sendVerificationEmail).toHaveBeenCalledWith('new@example.com', expect.stringContaining('/verify-email?token='));
+      expect(mailer.sendVerificationEmail).toHaveBeenCalledWith(
+        'new@example.com',
+        expect.stringContaining('/verify-email?token='),
+      );
     });
   });
 });

@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   WorksService,
-  WorkFilters,
+  countryAnchors,
   hIndex,
   extractMatchSnippet,
   realWorkFilterExpr,
@@ -537,7 +537,7 @@ describe('WorksService SQL building', () => {
 
   describe('"rows per page" cap (50/100/250/1000/All) applies to all three lists', () => {
     it('a sane page size (1000) passes through unchanged', async () => {
-      const [sql] = await capture(() => service.findAll({ limit: 1000 } as WorkFilters));
+      const [sql] = await capture(() => service.findAll({ limit: 1000 }));
       expect(sql).toContain('LIMIT 1000');
     });
   });
@@ -805,9 +805,7 @@ describe('WorksService SQL building', () => {
     });
 
     it('caps limit at the endpoint max (1,000) rather than trusting the caller', async () => {
-      const [sql] = await capture(() =>
-        service.findAll({ limit: 50_000, offset: 0 } as WorkFilters),
-      );
+      const [sql] = await capture(() => service.findAll({ limit: 50_000, offset: 0 }));
       expect(sql).toContain('LIMIT 1000');
     });
 
@@ -944,13 +942,13 @@ describe('WorksService institution locations', () => {
     ]);
   });
 
-  // A real id/coordinate pair from institution-coords.seed.json, so these
-  // exercise the actual bundled seed data, not a mock of it.
+  // A real id/coordinate pair from institution-coords.json (Middle East
+  // Technical University, Ankara), so these exercise the bundled file, not a mock.
   const SEEDED_ID = 'I201799495';
-  const SEEDED_LAT = 39.18883362252984;
-  const SEEDED_LNG = 42.66047542010973;
+  const SEEDED_LAT = 39.91987;
+  const SEEDED_LNG = 32.85427;
 
-  describe('falls back to the generated placeholder seed when the DB has no real lat/long', () => {
+  describe('falls back to institution-coords.json when the DB has no lat/long', () => {
     it('institutionsMap fills in the seeded coordinate when latitude/longitude are null', async () => {
       trino.query.mockResolvedValue([institution(SEEDED_ID, null, null)]);
       const result = await service.institutionsMap(world);
@@ -1071,16 +1069,59 @@ describe('WorksService institution locations', () => {
     expect(rows.map((r) => r.band)).toEqual(['< $500', '≥ $3,500']);
   });
 
+  it('statsByCountry filters works before the join and counts each paper once per country', async () => {
+    trino.query.mockResolvedValue([]);
+    await service.statsByCountry({ yearFrom: 2015, pool: { ids: ['W1'], filters: null } });
+    const sql = trino.query.mock.calls[0][0] as string;
+    // Filters apply inside the works subquery, where `id` is unambiguous.
+    const subquery = sql.slice(sql.indexOf('(SELECT id, cited_by_count'), sql.indexOf('JOIN'));
+    expect(subquery).toContain('publication_year >= 2015');
+    expect(sql).toContain("id IN ('W1')");
+    expect(sql).toContain('SELECT DISTINCT i.country_code, fw.id, fw.cited_by_count');
+    expect(sql).toContain('length(i.country_code) = 2');
+  });
+
+  it('countryAnchors uses the median location, so one remote campus does not move it', () => {
+    const anchors = countryAnchors([
+      { country_code: 'US', latitude: 40, longitude: -75 },
+      { country_code: 'US', latitude: 42, longitude: -71 },
+      { country_code: 'US', latitude: 21, longitude: -158 }, // Hawaii
+      { country_code: null, latitude: 0, longitude: 0 },
+    ]);
+    expect(anchors.get('US')).toEqual([40, -75]);
+    expect(anchors.size).toBe(1);
+  });
+
+  it('institutionCollaborators escapes the id and drops collaborators without coordinates', async () => {
+    trino.query
+      .mockResolvedValueOnce([
+        { id: 'I201799495', paper_count: 4 },
+        { id: 'I-unknown', paper_count: 9 },
+      ])
+      .mockResolvedValueOnce([institution('I201799495', null, null)]);
+    const rows = await service.institutionCollaborators("I1' OR '1'='1");
+    expect(trino.query.mock.calls[0][0]).toContain("me.institution_id = 'I1'' OR ''1''=''1'");
+    expect(rows).toEqual([
+      expect.objectContaining({
+        id: 'I201799495',
+        paperCount: 4,
+        coordinates: [SEEDED_LNG, SEEDED_LAT],
+      }),
+    ]);
+  });
+
   describe('research pool', () => {
     it('is the union of picked ids (escaped) and the saved filters', async () => {
-      const query = jest.fn(async (_sql: string) => []);
+      const query = jest.fn<Promise<never[]>, [string]>(async () => []);
       const svc = new WorksService({ query } as unknown as TrinoService);
       await svc.statsByYear({
         yearTo: 2020,
-        pool: { ids: ["W1", "W2' OR '1'='1"], filters: { field: 'AI', is_oa: true } },
+        pool: { ids: ['W1', "W2' OR '1'='1"], filters: { field: 'AI', is_oa: true } },
       });
       const sql = query.mock.calls[0][0];
-      expect(sql).toContain("(id IN ('W1', 'W2'' OR ''1''=''1') OR (field_name = 'AI' AND is_oa = true))");
+      expect(sql).toContain(
+        "(id IN ('W1', 'W2'' OR ''1''=''1') OR (field_name = 'AI' AND is_oa = true))",
+      );
       // Outer chart filters still narrow the pool.
       expect(sql).toContain('publication_year <= 2020');
     });

@@ -42,7 +42,10 @@ describe('AuthorsQueryDto', () => {
   });
 
   it('accepts a multi-column sortBy/sortDir, including the new country and hIndex keys', async () => {
-    const { errors } = await transformAndValidate({ sortBy: 'country,hIndex,worksCount', sortDir: 'asc,desc,desc' });
+    const { errors } = await transformAndValidate({
+      sortBy: 'country,hIndex,worksCount',
+      sortDir: 'asc,desc,desc',
+    });
     expect(errors).toHaveLength(0);
   });
 
@@ -52,7 +55,9 @@ describe('AuthorsQueryDto', () => {
   });
 
   it('rejects more than 4 sort keys', async () => {
-    const { errors } = await transformAndValidate({ sortBy: 'country,hIndex,worksCount,citedByCount,displayName' });
+    const { errors } = await transformAndValidate({
+      sortBy: 'country,hIndex,worksCount,citedByCount,displayName',
+    });
     expect(errors.length).toBeGreaterThan(0);
   });
 

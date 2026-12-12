@@ -32,10 +32,9 @@ jobs:
 
       - run: npm ci
 
-      # Report-only until the existing lint debt (mostly prettier formatting) is cleaned up.
-      - name: Lint (report only)
+      # Not `npm run lint`: that one runs with --fix.
+      - name: Lint
         run: npx eslint "{src,apps,libs,test}/**/*.ts"
-        continue-on-error: true
 
       - name: Type check (including tests)
         run: npx tsc --noEmit -p tsconfig.json

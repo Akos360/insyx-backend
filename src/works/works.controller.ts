@@ -108,6 +108,14 @@ export class WorksController {
     return this.works.statsByType(q);
   }
 
+  @Get('stats/by-country')
+  @ApiOperation({
+    summary: "Paper counts and citations by the country of the papers' institutions",
+  })
+  statsByCountry(@Query() q: ChartFilterDto) {
+    return this.works.statsByCountry(q);
+  }
+
   @Get('stats/scatter')
   @ApiOperation({ summary: 'A random sample of works (year vs. citations) for the scatter chart' })
   scatterSample(@Query() q: ScatterQueryDto) {
@@ -195,6 +203,12 @@ export class WorksController {
     });
   }
 
+  @Get('collaborations/countries')
+  @ApiOperation({ summary: 'Country pairs with co-authored papers (globe arcs), strongest first' })
+  countryCollaborations(@Query() q: PaginationQueryDto) {
+    return this.works.countryCollaborations(q.limit);
+  }
+
   @Get('institutions/search')
   @ApiOperation({ summary: 'Quick institution name search, for the globe panel/search bar' })
   searchInstitutions(@Query() q: SearchQueryDto) {
@@ -237,6 +251,14 @@ export class WorksController {
       sortBy: q.sortBy,
       sortDir: q.sortDir,
     });
+  }
+
+  @Get('institutions/:id/collaborators')
+  @ApiOperation({
+    summary: 'Institutions that co-authored papers with this one, with map coordinates',
+  })
+  institutionCollaborators(@Param('id') id: string, @Query() q: PaginationQueryDto) {
+    return this.works.institutionCollaborators(id, q.limit);
   }
 
   @Get('institutions/:id/works')

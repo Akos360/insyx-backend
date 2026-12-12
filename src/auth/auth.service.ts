@@ -33,22 +33,9 @@ function hashToken(rawToken: string): string {
 export class AuthService {
   private readonly googleClient: OAuth2Client;
 
-  // Refresh-token revocation. Belongs on the `users` table, but that table's
-  // migrations live in insyx-database (never edited by this project) — a
-  // schema change needs a PR to Nikita, not something this repo can do on
-  // its own. In-memory instead: resets to 0 for everyone on a server
-  // restart, which re-validates any previously-revoked token — acceptable
-  // at thesis scale (same tradeoff already accepted for the response cache,
-  // see works.module.ts), revisit once the real column exists.
-  private readonly tokenVersions = new Map<string, number>();
-
-  private tokenVersion(userId: string): number {
-    return this.tokenVersions.get(userId) ?? 0;
-  }
-
-  /** Invalidates every refresh token issued to this user before now. */
-  revokeRefreshTokens(userId: string): void {
-    this.tokenVersions.set(userId, this.tokenVersion(userId) + 1);
+  /** Invalidates every refresh token issued to this user before now (stored as users.tokenVersion). */
+  async revokeRefreshTokens(userId: string): Promise<void> {
+    await this.users.incrementTokenVersion(userId);
   }
 
   constructor(
@@ -73,7 +60,11 @@ export class AuthService {
   /** Emails a fresh single-use link; a newer link replaces the older one. */
   private async sendVerification(userId: string, email: string): Promise<void> {
     const rawToken = randomBytes(32).toString('hex');
-    await this.users.setVerifyToken(userId, hashToken(rawToken), new Date(Date.now() + VERIFY_TOKEN_TTL_MS));
+    await this.users.setVerifyToken(
+      userId,
+      hashToken(rawToken),
+      new Date(Date.now() + VERIFY_TOKEN_TTL_MS),
+    );
     const frontendUrl = this.config.get<string>('FRONTEND_URL', 'http://127.0.0.1:8081');
     await this.mailer.sendVerificationEmail(email, `${frontendUrl}/verify-email?token=${rawToken}`);
   }
@@ -106,7 +97,10 @@ export class AuthService {
 
     // Checked only after the password, so it can't be used to probe which emails exist.
     if (!user.emailVerified) {
-      throw new ForbiddenException({ message: 'Confirm your email first: open the link we sent you.', code: EMAIL_NOT_VERIFIED });
+      throw new ForbiddenException({
+        message: 'Confirm your email first: open the link we sent you.',
+        code: EMAIL_NOT_VERIFIED,
+      });
     }
 
     return user;
@@ -138,7 +132,7 @@ export class AuthService {
     await this.users.clearResetToken(user.id);
     // The reset link reached this inbox, which proves the address too.
     if (!user.emailVerified) await this.users.markEmailVerified(user.id);
-    this.revokeRefreshTokens(user.id);
+    await this.revokeRefreshTokens(user.id);
 
     return { ...user, passwordHash, emailVerified: true };
   }
@@ -167,7 +161,7 @@ export class AuthService {
       const takeOver = !byEmail.emailVerified && byEmail.passwordHash !== null;
       if (takeOver) {
         await this.users.updatePassword(byEmail.id, null);
-        this.revokeRefreshTokens(byEmail.id);
+        await this.revokeRefreshTokens(byEmail.id);
       }
       await this.users.linkGoogleId(byEmail.id, googleId);
       return {
@@ -183,10 +177,12 @@ export class AuthService {
 
   async issueTokens(user: User): Promise<{ accessToken: string; refreshToken: string }> {
     const accessPayload: AccessTokenPayload = { sub: user.id, email: user.email, type: 'access' };
+    // Read fresh: callers may hold a user object from before a revocation.
+    const current = await this.users.findById(user.id);
     const refreshPayload: RefreshTokenPayload = {
       sub: user.id,
       type: 'refresh',
-      v: this.tokenVersion(user.id),
+      v: current?.tokenVersion ?? 0,
     };
 
     const [accessToken, refreshToken] = await Promise.all([
@@ -205,11 +201,11 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token');
     }
     if (payload.type !== 'refresh') throw new UnauthorizedException('Invalid refresh token');
-    if (payload.v !== this.tokenVersion(payload.sub))
-      throw new UnauthorizedException('Invalid refresh token');
 
     const user = await this.users.findById(payload.sub);
-    if (!user) throw new UnauthorizedException('Invalid refresh token');
+    if (!user || payload.v !== user.tokenVersion) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
 
     const accessPayload: AccessTokenPayload = { sub: user.id, email: user.email, type: 'access' };
     return this.jwt.signAsync(accessPayload, { expiresIn: ACCESS_TOKEN_TTL });
@@ -221,7 +217,7 @@ export class AuthService {
     if (!refreshToken) return;
     try {
       const payload = await this.jwt.verifyAsync<RefreshTokenPayload>(refreshToken);
-      this.revokeRefreshTokens(payload.sub);
+      await this.revokeRefreshTokens(payload.sub);
     } catch {
       // Nothing to revoke.
     }
@@ -252,7 +248,7 @@ export class AuthService {
       }
       const passwordHash = await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS);
       await this.users.updatePassword(userId, passwordHash);
-      this.revokeRefreshTokens(userId);
+      await this.revokeRefreshTokens(userId);
     }
 
     await this.users.updateProfile(userId, {

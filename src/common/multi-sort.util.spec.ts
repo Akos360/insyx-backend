@@ -35,11 +35,15 @@ describe('parseSortSpecs', () => {
   const columnMap = { name: 'display_name', count: 'works_count' };
 
   it('defaults to the fallback key, DESC, when nothing is given', () => {
-    expect(parseSortSpecs(undefined, undefined, columnMap, 'count')).toEqual([{ key: 'count', dir: 'DESC' }]);
+    expect(parseSortSpecs(undefined, undefined, columnMap, 'count')).toEqual([
+      { key: 'count', dir: 'DESC' },
+    ]);
   });
 
   it('parses a single key/dir pair', () => {
-    expect(parseSortSpecs('name', 'asc', columnMap, 'count')).toEqual([{ key: 'name', dir: 'ASC' }]);
+    expect(parseSortSpecs('name', 'asc', columnMap, 'count')).toEqual([
+      { key: 'name', dir: 'ASC' },
+    ]);
   });
 
   it('parses multiple comma-separated keys, pairing sortDir positionally', () => {
@@ -57,11 +61,15 @@ describe('parseSortSpecs', () => {
   });
 
   it('caps at `max` keys, silently dropping the rest', () => {
-    expect(parseSortSpecs('name,count,name,count,name', undefined, columnMap, 'count', 2)).toHaveLength(2);
+    expect(
+      parseSortSpecs('name,count,name,count,name', undefined, columnMap, 'count', 2),
+    ).toHaveLength(2);
   });
 
   it('rejects a key outside the column map', () => {
-    expect(() => parseSortSpecs('nope', undefined, columnMap, 'count')).toThrow(BadRequestException);
+    expect(() => parseSortSpecs('nope', undefined, columnMap, 'count')).toThrow(
+      BadRequestException,
+    );
   });
 });
 
@@ -87,11 +95,22 @@ describe('compareBySpecs', () => {
 
   it('sorts by the primary key first', () => {
     const specs = [{ key: 'count', dir: 'DESC' as const }];
-    expect([...rows].sort(compareBySpecs(specs, accessors)).map((r) => r.name)).toEqual(['Gamma', 'Beta', 'Alpha']);
+    expect([...rows].sort(compareBySpecs(specs, accessors)).map((r) => r.name)).toEqual([
+      'Gamma',
+      'Beta',
+      'Alpha',
+    ]);
   });
 
   it('breaks ties using the secondary key', () => {
-    const specs = [{ key: 'count', dir: 'DESC' as const }, { key: 'name', dir: 'ASC' as const }];
-    expect([...rows].sort(compareBySpecs(specs, accessors)).map((r) => r.name)).toEqual(['Gamma', 'Alpha', 'Beta']);
+    const specs = [
+      { key: 'count', dir: 'DESC' as const },
+      { key: 'name', dir: 'ASC' as const },
+    ];
+    expect([...rows].sort(compareBySpecs(specs, accessors)).map((r) => r.name)).toEqual([
+      'Gamma',
+      'Alpha',
+      'Beta',
+    ]);
   });
 });

@@ -1,3 +1,4 @@
+import * as bcrypt from 'bcryptjs';
 import {
   BadRequestException,
   ConflictException,
@@ -55,7 +56,10 @@ export class UsersService {
   }
 
   async setVerifyToken(userId: string, tokenHash: string, expiresAt: Date): Promise<void> {
-    await this.users.update({ id: userId }, { verifyTokenHash: tokenHash, verifyTokenExpiresAt: expiresAt });
+    await this.users.update(
+      { id: userId },
+      { verifyTokenHash: tokenHash, verifyTokenExpiresAt: expiresAt },
+    );
   }
 
   findByVerifyTokenHash(tokenHash: string): Promise<User | null> {
@@ -63,7 +67,10 @@ export class UsersService {
   }
 
   async markEmailVerified(userId: string): Promise<void> {
-    await this.users.update({ id: userId }, { emailVerified: true, verifyTokenHash: null, verifyTokenExpiresAt: null });
+    await this.users.update(
+      { id: userId },
+      { emailVerified: true, verifyTokenHash: null, verifyTokenExpiresAt: null },
+    );
   }
 
   findByResetTokenHash(tokenHash: string): Promise<User | null> {
@@ -127,6 +134,28 @@ export class UsersService {
     await this.getProfile(userId);
     await this.updateProfile(userId, input);
     return this.getProfile(userId);
+  }
+
+  async incrementTokenVersion(userId: string): Promise<void> {
+    await this.users.increment({ id: userId }, 'tokenVersion', 1);
+  }
+
+  /** Deletes the account after confirmation: its password, or its email for a Google-only account. */
+  async removeConfirmed(
+    userId: string,
+    confirm: { password?: string; email?: string },
+  ): Promise<void> {
+    const user = await this.findById(userId);
+    if (!user) throw new NotFoundException('User not found');
+    if (user.passwordHash) {
+      if (!confirm.password || !(await bcrypt.compare(confirm.password, user.passwordHash))) {
+        throw new BadRequestException('Password is incorrect');
+      }
+    } else if (confirm.email?.trim().toLowerCase() !== user.email) {
+      throw new BadRequestException('Type your email address to confirm');
+    }
+    // Research, items and shares go with it (ON DELETE CASCADE).
+    await this.remove(userId);
   }
 
   async remove(userId: string): Promise<void> {

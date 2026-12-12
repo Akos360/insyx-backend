@@ -1,5 +1,17 @@
 import {
-  Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards, BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+  BadRequestException,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
@@ -8,7 +20,12 @@ import type { AccessTokenPayload } from '../auth/auth.types';
 import { ScatterQueryDto } from '../works/dto/chart-filter.dto';
 import { ResearchService, RESEARCH_SERIES, type ResearchSeries } from './research.service';
 import {
-  AddResearchItemDto, CreateResearchDto, PoolWorksQueryDto, ShareResearchDto, UpdateResearchDto, UpdateResearchItemDto,
+  AddResearchItemDto,
+  CreateResearchDto,
+  PoolWorksQueryDto,
+  ShareResearchDto,
+  UpdateResearchDto,
+  UpdateResearchItemDto,
 } from './dto/research.dto';
 
 type AuthedRequest = Request & { user?: AccessTokenPayload };
@@ -40,7 +57,11 @@ export class ResearchController {
   }
 
   @Patch(':id')
-  update(@Req() req: AuthedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateResearchDto) {
+  update(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateResearchDto,
+  ) {
     return this.research.update(req.user!.sub, id, dto);
   }
 
@@ -51,7 +72,11 @@ export class ResearchController {
 
   @Post(':id/items')
   @ApiOperation({ summary: 'Save a work, author or institution to the research (idempotent)' })
-  addItem(@Req() req: AuthedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AddResearchItemDto) {
+  addItem(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AddResearchItemDto,
+  ) {
     return this.research.addItem(req.user!.sub, id, dto);
   }
 
@@ -76,12 +101,18 @@ export class ResearchController {
 
   @Get(':id/works')
   @ApiOperation({ summary: "The research pool's works, most cited first" })
-  works(@Req() req: AuthedRequest, @Param('id', ParseUUIDPipe) id: string, @Query() q: PoolWorksQueryDto) {
+  works(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: PoolWorksQueryDto,
+  ) {
     return this.research.poolWorks(req.user!.sub, id, q.limit, q.offset);
   }
 
   @Get(':id/institutions')
-  @ApiOperation({ summary: "Institutions of the pool's works plus saved institutions, for the map" })
+  @ApiOperation({
+    summary: "Institutions of the pool's works plus saved institutions, for the map",
+  })
   institutions(@Req() req: AuthedRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.research.institutions(req.user!.sub, id);
   }
@@ -94,12 +125,15 @@ export class ResearchController {
     @Param('series') series: string,
     @Query() q: ScatterQueryDto,
   ) {
-    if (!(RESEARCH_SERIES as readonly string[]).includes(series)) throw new BadRequestException('Unknown series');
+    if (!(RESEARCH_SERIES as readonly string[]).includes(series))
+      throw new BadRequestException('Unknown series');
     return this.research.stats(req.user!.sub, id, series as ResearchSeries, q);
   }
 
   @Post(':id/freeze')
-  @ApiOperation({ summary: 'Snapshot the current pool as a fixed paper list (reproducible figures)' })
+  @ApiOperation({
+    summary: 'Snapshot the current pool as a fixed paper list (reproducible figures)',
+  })
   freeze(@Req() req: AuthedRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.research.freeze(req.user!.sub, id);
   }
@@ -116,7 +150,11 @@ export class ResearchController {
 
   @Post(':id/shares')
   @ApiOperation({ summary: 'Give another Insyx account read-only access' })
-  share(@Req() req: AuthedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ShareResearchDto) {
+  share(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ShareResearchDto,
+  ) {
     return this.research.share(req.user!.sub, id, dto.email);
   }
 
@@ -131,16 +169,25 @@ export class ResearchController {
 
   @Get(':id/export.csv')
   @ApiOperation({ summary: "The pool's works as CSV" })
-  async exportCsv(@Req() req: AuthedRequest, @Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+  async exportCsv(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
     const { name, csv } = await this.research.exportCsv(req.user!.sub, id);
-    const file = name.replace(/[^A-Za-z0-9 _-]/g, '').trim().replace(/\s+/g, '-').slice(0, 80) || 'research';
+    const file =
+      name
+        .replace(/[^A-Za-z0-9 _-]/g, '')
+        .trim()
+        .replace(/\s+/g, '-')
+        .slice(0, 80) || 'research';
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="insyx-${file}.csv"`);
     res.send(csv);
   }
 
   @Get(':id/citations')
-  @ApiOperation({ summary: "What BibTeX needs for each pool work (the frontend builds the .bib)" })
+  @ApiOperation({ summary: 'What BibTeX needs for each pool work (the frontend builds the .bib)' })
   citations(@Req() req: AuthedRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.research.citations(req.user!.sub, id);
   }

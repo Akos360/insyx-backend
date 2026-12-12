@@ -34,11 +34,15 @@ function makeService() {
     poolIds: jest.fn(async () => [] as string[]),
   };
   const users = {
-    findByEmail: jest.fn(async () => null as unknown),
+    findByEmail: jest.fn<Promise<unknown>, [string]>(async () => null),
     findById: jest.fn(async () => ({ id: 'u1', email: 'owner@example.test' })),
   };
   const service = new ResearchService(
-    researches as never, items as never, shares as never, works as unknown as WorksService, users as never,
+    researches as never,
+    items as never,
+    shares as never,
+    works as unknown as WorksService,
+    users as never,
   );
   return { service, researches, items, shares, works, users };
 }
@@ -55,10 +59,16 @@ describe('ResearchService', () => {
   it('lets a user it is shared with read it as a viewer, but not change it', async () => {
     const { service, researches, shares } = makeService();
     researches.findOne.mockImplementation(async ({ where }: { where: { userId?: string } }) =>
-      where.userId && where.userId !== 'u1' ? null : mine);
+      where.userId && where.userId !== 'u1' ? null : mine,
+    );
     shares.findOne.mockResolvedValue({ researchId: 'r1', userId: 'u2' } as never);
-    await expect(service.detail('u2', 'r1')).resolves.toMatchObject({ role: 'viewer', ownerEmail: 'owner@example.test' });
-    await expect(service.update('u2', 'r1', { name: 'mine now' })).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.detail('u2', 'r1')).resolves.toMatchObject({
+      role: 'viewer',
+      ownerEmail: 'owner@example.test',
+    });
+    await expect(service.update('u2', 'r1', { name: 'mine now' })).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it('adding an already saved item returns it instead of duplicating', async () => {
@@ -66,7 +76,9 @@ describe('ResearchService', () => {
     researches.findOne.mockResolvedValue(mine);
     const existing = { id: 'i1', kind: 'work', refId: 'W1' };
     items.findOne.mockResolvedValue(existing);
-    await expect(service.addItem('u1', 'r1', { kind: 'work', refId: 'W1', label: 'Paper' })).resolves.toBe(existing);
+    await expect(
+      service.addItem('u1', 'r1', { kind: 'work', refId: 'W1', label: 'Paper' }),
+    ).resolves.toBe(existing);
     expect(items.save).not.toHaveBeenCalled();
   });
 
@@ -75,7 +87,9 @@ describe('ResearchService', () => {
     researches.findOne.mockResolvedValue(mine);
     items.findOne.mockResolvedValue(null);
     items.count.mockResolvedValue(5000);
-    await expect(service.addItem('u1', 'r1', { kind: 'work', refId: 'W9', label: 'P' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.addItem('u1', 'r1', { kind: 'work', refId: 'W9', label: 'P' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('charts the pool: picked works + saved filters, narrowed by the chart filters', async () => {
@@ -83,10 +97,12 @@ describe('ResearchService', () => {
     researches.findOne.mockResolvedValue(mine);
     items.find.mockResolvedValue([{ refId: 'W1' }, { refId: 'W2' }] as never);
     await service.stats('u1', 'r1', 'by-year', { yearFrom: 2015 });
-    expect(works.statsByYear).toHaveBeenCalledWith(expect.objectContaining({
-      yearFrom: 2015,
-      pool: { ids: ['W1', 'W2'], filters: { field: 'AI' } },
-    }));
+    expect(works.statsByYear).toHaveBeenCalledWith(
+      expect.objectContaining({
+        yearFrom: 2015,
+        pool: { ids: ['W1', 'W2'], filters: { field: 'AI' } },
+      }),
+    );
   });
 
   it('marks saved institutions on the map rows', async () => {
@@ -120,24 +136,37 @@ describe('ResearchService freeze and share', () => {
     const { service, researches, works } = makeService();
     researches.findOne.mockResolvedValue({ ...mine, frozenIds: ['W7'] });
     await service.stats('u1', 'r1', 'by-year', {});
-    expect(works.statsByYear).toHaveBeenCalledWith(expect.objectContaining({ pool: { ids: ['W7'], filters: null } }));
-    await expect(service.addItem('u1', 'r1', { kind: 'work', refId: 'W9', label: 'P' })).rejects.toBeInstanceOf(BadRequestException);
-    await expect(service.update('u1', 'r1', { filters: { field: 'X' } })).rejects.toBeInstanceOf(BadRequestException);
+    expect(works.statsByYear).toHaveBeenCalledWith(
+      expect.objectContaining({ pool: { ids: ['W7'], filters: null } }),
+    );
+    await expect(
+      service.addItem('u1', 'r1', { kind: 'work', refId: 'W9', label: 'P' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.update('u1', 'r1', { filters: { field: 'X' } })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
   });
 
   it('sharing needs an existing account that is not the owner', async () => {
     const { service, researches, users } = makeService();
     researches.findOne.mockResolvedValue(mine);
-    await expect(service.share('u1', 'r1', 'nobody@example.test')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.share('u1', 'r1', 'nobody@example.test')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
     users.findByEmail.mockResolvedValue({ id: 'u1', email: 'me@example.test' });
-    await expect(service.share('u1', 'r1', 'me@example.test')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.share('u1', 'r1', 'me@example.test')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
   });
 });
 
 describe('normalizeFilters', () => {
   it('drops empty values and returns null when nothing is left', () => {
     expect(normalizeFilters({ field: '', search: '  ' })).toBeNull();
-    expect(normalizeFilters({ yearFrom: 2010, search: ' llm ' })).toEqual({ yearFrom: 2010, search: 'llm' });
+    expect(normalizeFilters({ yearFrom: 2010, search: ' llm ' })).toEqual({
+      yearFrom: 2010,
+      search: 'llm',
+    });
   });
 
   it('rejects an inverted year range', () => {

@@ -1,4 +1,16 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Patch,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { CookieOptions, Request, Response } from 'express';
@@ -29,11 +41,20 @@ function cookieOptions(req: Request, maxAgeMs: number, path: string): CookieOpti
   };
 }
 
-function setAuthCookies(req: Request, res: Response, accessToken: string, refreshToken: string): void {
+function setAuthCookies(
+  req: Request,
+  res: Response,
+  accessToken: string,
+  refreshToken: string,
+): void {
   res.cookie('access_token', accessToken, cookieOptions(req, ACCESS_TOKEN_TTL_MS, '/'));
   // Scoped to .../auth (not '/'), so it isn't sent on every request —
   // but still covers /auth/logout, which needs to read it to revoke it.
-  res.cookie('refresh_token', refreshToken, cookieOptions(req, REFRESH_TOKEN_TTL_MS, REFRESH_COOKIE_PATH));
+  res.cookie(
+    'refresh_token',
+    refreshToken,
+    cookieOptions(req, REFRESH_TOKEN_TTL_MS, REFRESH_COOKIE_PATH),
+  );
 }
 
 @ApiTags('auth')
@@ -43,7 +64,9 @@ export class AuthController {
 
   @Throttle(AUTH_THROTTLE)
   @Post('register')
-  @ApiOperation({ summary: 'Create an account and email a verification link (no session until verified)' })
+  @ApiOperation({
+    summary: 'Create an account and email a verification link (no session until verified)',
+  })
   async register(@Body() dto: RegisterDto): Promise<{ verificationRequired: true; email: string }> {
     const user = await this.auth.register(dto.email, dto.password);
     return { verificationRequired: true, email: user.email };
@@ -92,8 +115,27 @@ export class AuthController {
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Clear the current session and revoke its refresh token' })
-  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<{ success: true }> {
+  async logout(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ success: true }> {
     await this.auth.revokeByRefreshToken(req.cookies?.['refresh_token'] as string | undefined);
+    res.clearCookie('access_token', { path: '/' });
+    res.clearCookie('refresh_token', { path: REFRESH_COOKIE_PATH });
+    return { success: true };
+  }
+
+  @Post('logout-all')
+  @UseGuards(AuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Revoke every refresh token of the current user and clear this session',
+  })
+  async logoutAll(
+    @Req() req: Request & { user?: AccessTokenPayload },
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ success: true }> {
+    await this.auth.revokeRefreshTokens(req.user!.sub);
     res.clearCookie('access_token', { path: '/' });
     res.clearCookie('refresh_token', { path: REFRESH_COOKIE_PATH });
     return { success: true };
@@ -102,7 +144,10 @@ export class AuthController {
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Exchange a refresh cookie for a new access token' })
-  async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<{ success: true }> {
+  async refresh(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ success: true }> {
     const refreshToken = req.cookies?.['refresh_token'] as string | undefined;
     if (!refreshToken) throw new UnauthorizedException('No refresh token');
 

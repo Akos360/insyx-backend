@@ -1,14 +1,37 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, type Repository } from 'typeorm';
 import { Research, ResearchItem, ResearchShare, type ResearchFilters } from './research.entity';
 import { UsersService } from '../users/users.service';
-import { WorksService, MAX_POOL_IDS, type WorkFilters, type WorkPool } from '../works/works.service';
-import type { AddResearchItemDto, CreateResearchDto, UpdateResearchDto, UpdateResearchItemDto } from './dto/research.dto';
+import {
+  WorksService,
+  MAX_POOL_IDS,
+  type WorkFilters,
+  type WorkPool,
+} from '../works/works.service';
+import type {
+  AddResearchItemDto,
+  CreateResearchDto,
+  UpdateResearchDto,
+  UpdateResearchItemDto,
+} from './dto/research.dto';
 
 /** Stats series a research can chart: the same names as /works/stats/*. */
 export const RESEARCH_SERIES = [
-  'by-year', 'by-field', 'by-type', 'scatter', 'oa-ratio', 'type-period', 'apc', 'apc-citations',
+  'by-year',
+  'by-field',
+  'by-type',
+  'by-country',
+  'scatter',
+  'oa-ratio',
+  'type-period',
+  'apc',
+  'apc-citations',
 ] as const;
 export type ResearchSeries = (typeof RESEARCH_SERIES)[number];
 
@@ -20,7 +43,8 @@ function publicFields(r: Research) {
 }
 
 function assertNotFrozen(r: Research) {
-  if (r.frozenIds) throw new BadRequestException('This research is frozen: unfreeze it to change its paper pool');
+  if (r.frozenIds)
+    throw new BadRequestException('This research is frozen: unfreeze it to change its paper pool');
 }
 
 export function normalizeFilters(f: ResearchFilters | null | undefined): ResearchFilters | null {
@@ -55,8 +79,10 @@ export class ResearchService {
     const shared = sharedLinks.length
       ? await this.researches.find({ where: { id: In(sharedLinks.map((s) => s.researchId)) } })
       : [];
-    const rows = [...own.map((r) => ({ r, role: 'owner' as const })), ...shared.map((r) => ({ r, role: 'viewer' as const }))]
-      .sort((a, b) => +new Date(b.r.updatedAt) - +new Date(a.r.updatedAt));
+    const rows = [
+      ...own.map((r) => ({ r, role: 'owner' as const })),
+      ...shared.map((r) => ({ r, role: 'viewer' as const })),
+    ].sort((a, b) => +new Date(b.r.updatedAt) - +new Date(a.r.updatedAt));
     if (rows.length === 0) return [];
     const ownerEmails = await this.ownerEmails(shared);
     const counts = await this.items
@@ -69,26 +95,31 @@ export class ResearchService {
       .addGroupBy('i.kind')
       .getRawMany<{ researchId: string; kind: string; count: string }>();
     return rows.map(({ r, role }) => {
-      const c = (kind: string) => Number(counts.find((x) => x.researchId === r.id && x.kind === kind)?.count ?? 0);
+      const c = (kind: string) =>
+        Number(counts.find((x) => x.researchId === r.id && x.kind === kind)?.count ?? 0);
       return {
         ...publicFields(r),
         role,
-        ownerEmail: role === 'viewer' ? ownerEmails.get(r.userId) ?? null : null,
+        ownerEmail: role === 'viewer' ? (ownerEmails.get(r.userId) ?? null) : null,
         counts: { work: c('work'), author: c('author'), institution: c('institution') },
       };
     });
   }
 
   async create(userId: string, dto: CreateResearchDto) {
-    return publicFields(await this.researches.save(this.researches.create({
-      userId,
-      name: dto.name.trim(),
-      description: dto.description?.trim() || null,
-      notes: null,
-      filters: normalizeFilters(dto.filters),
-      frozenAt: null,
-      frozenIds: null,
-    })));
+    return publicFields(
+      await this.researches.save(
+        this.researches.create({
+          userId,
+          name: dto.name.trim(),
+          description: dto.description?.trim() || null,
+          notes: null,
+          filters: normalizeFilters(dto.filters),
+          frozenAt: null,
+          frozenIds: null,
+        }),
+      ),
+    );
   }
 
   /** Someone else's research is a 404, not a 403: its existence isn't revealed. Owner only. */
@@ -99,17 +130,22 @@ export class ResearchService {
   }
 
   /** Owner or a user it's shared with (read-only); anyone else gets the same 404. */
-  async getReadable(userId: string, id: string): Promise<{ research: Research; role: 'owner' | 'viewer' }> {
+  async getReadable(
+    userId: string,
+    id: string,
+  ): Promise<{ research: Research; role: 'owner' | 'viewer' }> {
     const r = await this.researches.findOne({ where: { id } });
     if (r?.userId === userId) return { research: r, role: 'owner' };
-    if (r && (await this.shares.findOne({ where: { researchId: id, userId } }))) return { research: r, role: 'viewer' };
+    if (r && (await this.shares.findOne({ where: { researchId: id, userId } })))
+      return { research: r, role: 'viewer' };
     throw new NotFoundException('Research not found');
   }
 
   async detail(userId: string, id: string) {
     const { research: r, role } = await this.getReadable(userId, id);
     const items = await this.items.find({ where: { researchId: id }, order: { addedAt: 'DESC' } });
-    const ownerEmail = role === 'viewer' ? (await this.ownerEmails([r])).get(r.userId) ?? null : null;
+    const ownerEmail =
+      role === 'viewer' ? ((await this.ownerEmails([r])).get(r.userId) ?? null) : null;
     return { ...publicFields(r), role, ownerEmail, items };
   }
 
@@ -135,13 +171,26 @@ export class ResearchService {
   async addItem(userId: string, id: string, dto: AddResearchItemDto) {
     const r = await this.getOwned(userId, id);
     if (dto.kind === 'work') assertNotFrozen(r);
-    const existing = await this.items.findOne({ where: { researchId: id, kind: dto.kind, refId: dto.refId } });
+    const existing = await this.items.findOne({
+      where: { researchId: id, kind: dto.kind, refId: dto.refId },
+    });
     if (existing) return existing;
     if (dto.kind === 'work') {
       const works = await this.items.count({ where: { researchId: id, kind: 'work' } });
-      if (works >= MAX_POOL_IDS) throw new BadRequestException(`A research holds at most ${MAX_POOL_IDS} hand-picked papers`);
+      if (works >= MAX_POOL_IDS)
+        throw new BadRequestException(
+          `A research holds at most ${MAX_POOL_IDS} hand-picked papers`,
+        );
     }
-    const saved = await this.items.save(this.items.create({ researchId: id, kind: dto.kind, refId: dto.refId, label: dto.label.trim(), note: null }));
+    const saved = await this.items.save(
+      this.items.create({
+        researchId: id,
+        kind: dto.kind,
+        refId: dto.refId,
+        label: dto.label.trim(),
+        note: null,
+      }),
+    );
     await this.touch(id);
     return saved;
   }
@@ -166,18 +215,40 @@ export class ResearchService {
   }
 
   /** One /works/stats/* series computed over the pool, further narrowed by the usual chart filters. */
-  async stats(userId: string, id: string, series: ResearchSeries, q: WorkFilters & { periods?: string; limit?: number }) {
+  async stats(
+    userId: string,
+    id: string,
+    series: ResearchSeries,
+    q: WorkFilters & { periods?: string; limit?: number },
+  ) {
     const pool = await this.pool(userId, id);
-    const f: WorkFilters = { yearFrom: q.yearFrom, yearTo: q.yearTo, field: q.field, is_oa: q.is_oa, domain: q.domain, pool };
+    const f: WorkFilters = {
+      yearFrom: q.yearFrom,
+      yearTo: q.yearTo,
+      field: q.field,
+      is_oa: q.is_oa,
+      domain: q.domain,
+      pool,
+    };
     switch (series) {
-      case 'by-year': return this.works.statsByYear(f);
-      case 'by-field': return this.works.statsByField(f);
-      case 'by-type': return this.works.statsByType(f);
-      case 'scatter': return this.works.scatterSample(f, q.limit);
-      case 'oa-ratio': return this.works.oaRatioByYear(f);
-      case 'type-period': return this.works.typePeriodStats(f, q.periods);
-      case 'apc': return this.works.apcByPublisher(f);
-      case 'apc-citations': return this.works.citationsByApcBand(f);
+      case 'by-year':
+        return this.works.statsByYear(f);
+      case 'by-field':
+        return this.works.statsByField(f);
+      case 'by-type':
+        return this.works.statsByType(f);
+      case 'by-country':
+        return this.works.statsByCountry(f);
+      case 'scatter':
+        return this.works.scatterSample(f, q.limit);
+      case 'oa-ratio':
+        return this.works.oaRatioByYear(f);
+      case 'type-period':
+        return this.works.typePeriodStats(f, q.periods);
+      case 'apc':
+        return this.works.apcByPublisher(f);
+      case 'apc-citations':
+        return this.works.citationsByApcBand(f);
     }
   }
 
@@ -195,7 +266,9 @@ export class ResearchService {
     if (r.frozenIds) return publicFields(r);
     const ids = await this.works.poolIds(await this.livePool(r));
     if (ids.length > MAX_POOL_IDS) {
-      throw new BadRequestException(`Only pools of up to ${MAX_POOL_IDS} papers can be frozen; narrow the filters first`);
+      throw new BadRequestException(
+        `Only pools of up to ${MAX_POOL_IDS} papers can be frozen; narrow the filters first`,
+      );
     }
     r.frozenIds = ids;
     r.frozenAt = new Date();
@@ -211,15 +284,25 @@ export class ResearchService {
 
   async listShares(userId: string, id: string) {
     await this.getOwned(userId, id);
-    const rows = await this.shares.find({ where: { researchId: id }, relations: { user: true }, order: { createdAt: 'ASC' } });
-    return rows.map((s) => ({ userId: s.userId, email: s.user?.email ?? '', name: s.user?.name ?? null, createdAt: s.createdAt }));
+    const rows = await this.shares.find({
+      where: { researchId: id },
+      relations: { user: true },
+      order: { createdAt: 'ASC' },
+    });
+    return rows.map((s) => ({
+      userId: s.userId,
+      email: s.user?.email ?? '',
+      name: s.user?.name ?? null,
+      createdAt: s.createdAt,
+    }));
   }
 
   /** Read-only access for another existing Insyx account. Owner only, so naming a missing account is fine here. */
   async share(userId: string, id: string, email: string) {
     await this.getOwned(userId, id);
     const target = await this.users.findByEmail(email.trim().toLowerCase());
-    if (!target) throw new NotFoundException('No Insyx account uses that email; they need to register first');
+    if (!target)
+      throw new NotFoundException('No Insyx account uses that email; they need to register first');
     if (target.id === userId) throw new BadRequestException('You already own this research');
     if (await this.shares.findOne({ where: { researchId: id, userId: target.id } })) {
       throw new ConflictException('Already shared with that account');
@@ -236,7 +319,10 @@ export class ResearchService {
 
   async exportCsv(userId: string, id: string) {
     const { research } = await this.getReadable(userId, id);
-    return { name: research.name, csv: await this.works.exportCsv({ pool: await this.pool(userId, id) }) };
+    return {
+      name: research.name,
+      csv: await this.works.exportCsv({ pool: await this.pool(userId, id) }),
+    };
   }
 
   async citations(userId: string, id: string) {
@@ -251,7 +337,10 @@ export class ResearchService {
   private async livePool(r: Research): Promise<WorkPool> {
     if (r.frozenIds) return { ids: r.frozenIds, filters: null };
     const id = r.id;
-    const picked = await this.items.find({ where: { researchId: id, kind: 'work' }, select: { refId: true } });
+    const picked = await this.items.find({
+      where: { researchId: id, kind: 'work' },
+      select: { refId: true },
+    });
     return { ids: picked.map((p) => p.refId), filters: r.filters };
   }
 

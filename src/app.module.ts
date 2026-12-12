@@ -13,6 +13,7 @@ import { AlignUsers1791450000001 } from './migrations/1791450000001-AlignUsers';
 import { EmailVerification1791450000002 } from './migrations/1791450000002-EmailVerification';
 import { CreateResearch1791450000003 } from './migrations/1791450000003-CreateResearch';
 import { ResearchFreezeShare1791450000004 } from './migrations/1791450000004-ResearchFreezeShare';
+import { UserTokenVersion1791450000005 } from './migrations/1791450000005-UserTokenVersion';
 import { Research, ResearchItem, ResearchShare } from './research/research.entity';
 import { ResearchModule } from './research/research.module';
 
@@ -31,7 +32,14 @@ import { ResearchModule } from './research/research.module';
         database: config.get<string>('DB_NAME', 'insyx'),
         ssl: config.get<string>('DB_SSL') === 'true' ? { rejectUnauthorized: false } : false,
         entities: [User, Research, ResearchItem, ResearchShare],
-        migrations: [CreateUsers1791450000000, AlignUsers1791450000001, EmailVerification1791450000002, CreateResearch1791450000003, ResearchFreezeShare1791450000004],
+        migrations: [
+          CreateUsers1791450000000,
+          AlignUsers1791450000001,
+          EmailVerification1791450000002,
+          CreateResearch1791450000003,
+          ResearchFreezeShare1791450000004,
+          UserTokenVersion1791450000005,
+        ],
         migrationsRun: true,
         synchronize: false,
       }),
@@ -43,9 +51,6 @@ import { ResearchModule } from './research/research.module';
     ResearchModule,
   ],
   controllers: [AppController],
-  providers: [
-    AppService,
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
-  ],
+  providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

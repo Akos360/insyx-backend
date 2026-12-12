@@ -8,7 +8,12 @@ import { ResearchController } from './research.controller';
 import { ResearchService } from './research.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Research, ResearchItem, ResearchShare]), AuthModule, WorksModule, UsersModule],
+  imports: [
+    TypeOrmModule.forFeature([Research, ResearchItem, ResearchShare]),
+    AuthModule,
+    WorksModule,
+    UsersModule,
+  ],
   controllers: [ResearchController],
   providers: [ResearchService],
 })

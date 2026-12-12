@@ -77,6 +77,24 @@ with missing or invalid locations. Apply the updated lakehouse schema before
 running this backend. The database importer supports `--institutions-json` to
 supply coordinates missing from flattened work exports; see the database README.
 
+### Institution coordinates
+
+The lakehouse's `institutions.latitude/longitude` are empty (flattened work
+exports carry no coordinates), so real OpenAlex locations live in
+`src/works/institution-coords.json` (`id -> [lat, lng]`, or `null` when OpenAlex
+has none). A coordinate stored in the lakehouse always wins over this file.
+After importing more works, rerun the fetch script. It is incremental and
+only asks OpenAlex for institutions the file doesn't know yet:
+
+```bash
+npx ts-node src/scripts/fetch-institution-coords.ts
+# also write the insyx-database importer's --institutions-json input:
+npx ts-node src/scripts/fetch-institution-coords.ts --importer-out institutions.json
+```
+
+It reads `TRINO_*` from `.env`; `OPENALEX_API_KEY` is optional. Commit the
+updated JSON and rebuild the image.
+
 `/works/institutions/map`'s GeoJSON properties carry `workCount`, `authorCount`,
 `citationCount`, and `citationsPerWork` (citations ÷ works, the bibliometric
 impact measure) separately, alongside a combined `score` — the frontend encodes
@@ -94,6 +112,7 @@ function, matching how map zoom itself is already a log2 scale of resolution.
 | POST | `/auth/resend-verification` | Send a new confirmation link |
 | POST | `/auth/login` | Log in and start a session |
 | POST | `/auth/logout` | Clear the current session |
+| POST | `/auth/logout-all` | Revoke every refresh token of the user (all devices) and clear this session |
 | POST | `/auth/refresh` | Exchange the refresh cookie for a new access token |
 | GET | `/auth/me` | Who the current session belongs to (requires auth) |
 | PATCH | `/auth/me` | Update name/email/affiliation and/or change password (requires auth) |
@@ -109,7 +128,7 @@ Interactive docs available at `http://localhost:3000/api` when the server is run
 |--------|------|-------------|
 | GET | `/users/me` | Current user's profile, without credentials or Google identifiers |
 | PATCH | `/users/me` | Update name, email, affiliation, or avatar URL |
-| DELETE | `/users/me` | Delete the current account and clear session cookies (204) |
+| DELETE | `/users/me` | Delete the current account and its research, then clear session cookies (204). Body: `password` (or `email` for Google-only accounts) |
 
 All user profile routes require the existing access-token cookie and operate only
 on that session's account. Account creation remains at `/auth/register` or

@@ -58,7 +58,11 @@ ALTER TABLE public.users ADD CONSTRAINT users_google_subject_nonempty CHECK ("go
     `);
   }
 
-  async down(): Promise<void> {
-    throw new Error('This compatibility migration preserves accounts and cannot be automatically reverted');
+  down(): Promise<void> {
+    return Promise.reject(
+      new Error(
+        'This compatibility migration preserves accounts and cannot be automatically reverted',
+      ),
+    );
   }
 }

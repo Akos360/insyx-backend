@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Trino, BasicAuth } from 'trino-client';
 import { ConfigService } from '@nestjs/config';
+import { decodeHtmlEntities } from './html-entities';
 
 const QUERY_TIMEOUT_S = 60;
 // Backstop for when Trino never answers at all (TCP stall, Trino down mid-query),
@@ -90,7 +91,12 @@ export class TrinoService implements OnModuleInit {
         }
         if (chunk.data && columns.length > 0) {
           for (const row of chunk.data as unknown[][]) {
-            const obj = Object.fromEntries(columns.map((col, i) => [col, row[i]]));
+            const obj = Object.fromEntries(
+              columns.map((col, i) => {
+                const v = row[i];
+                return [col, typeof v === 'string' ? decodeHtmlEntities(v) : v];
+              }),
+            );
             rows.push(obj as T);
           }
         }

@@ -50,7 +50,9 @@ export class MailerService {
 
   private async send(to: string, subject: string, text: string, link: string): Promise<void> {
     if (!this.transport) {
-      this.logger.warn(`No SMTP configured (SMTP_HOST empty). "${subject}" link for ${to}: ${link}`);
+      this.logger.warn(
+        `No SMTP configured (SMTP_HOST empty). "${subject}" link for ${to}: ${link}`,
+      );
       return;
     }
     try {

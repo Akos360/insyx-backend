@@ -2,31 +2,26 @@ import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/c
 import { TrinoService } from '../database/trino.service';
 import { MapQuery, maxCount, inBbox, emptyFC } from '../common/geo.util';
 import { parseSortSpecs, orderByClause, compareBySpecs } from '../common/multi-sort.util';
-import institutionCoordsSeed from './institution-coords.seed.json';
+import institutionCoords from './institution-coords.json';
+import type { InstitutionCoords } from './institution-coords.util';
 import { RefreshingCache } from '../common/refreshing-cache';
 
 const LAKEHOUSE = 'iceberg.scisci';
 
-// The lakehouse doesn't have real institution lat/long yet (currently none of
-// the ~8,108 institutions do — see todo.txt). This seed is a one-time
-// generated placeholder (random point inside the institution's own country's
-// polygon, from Natural Earth 110m boundaries; fully random on the globe for
-// institutions with no usable country code) so the 2D/3D maps can show every
-// institution at its own point instead of all stacking on one country
-// centroid. A real `latitude`/`longitude` value in the DB always wins — this
-// is only consulted when those columns are null — so once real coordinates
-// land there, this file simply stops being used for that institution.
-function seededCoords(institutionId: string): [number, number] | null {
-  const pt = (institutionCoordsSeed as unknown as Record<string, [number, number]>)[institutionId];
-  return pt ?? null;
+// The lakehouse has no institution lat/long yet (flattened work exports carry
+// none), so real OpenAlex locations come from institution-coords.json, filled
+// by src/scripts/fetch-institution-coords.ts (rerun it after importing more
+// works). A real `latitude`/`longitude` value in the DB always wins.
+function knownCoords(institutionId: string): [number, number] | null {
+  return (institutionCoords as unknown as InstitutionCoords)[institutionId] ?? null;
 }
 
-function withSeededCoords<
+function withKnownCoords<
   T extends { id: string; latitude: number | null; longitude: number | null },
 >(r: T): T {
   if (r.latitude !== null && r.longitude !== null) return r;
-  const seeded = seededCoords(r.id);
-  return seeded ? { ...r, latitude: seeded[0], longitude: seeded[1] } : r;
+  const known = knownCoords(r.id);
+  return known ? { ...r, latitude: known[0], longitude: known[1] } : r;
 }
 
 export interface WorkFilters {
@@ -420,6 +415,43 @@ export interface AuthorRow {
   hIndex: number;
 }
 
+/** Where a country's arcs start/end: the median location of its institutions. */
+export function countryAnchors(
+  rows: { country_code: string | null; latitude: number; longitude: number }[],
+): Map<string, [number, number]> {
+  const byCountry = new Map<string, { lat: number[]; lng: number[] }>();
+  for (const r of rows) {
+    if (!r.country_code) continue;
+    const c = byCountry.get(r.country_code) ?? { lat: [], lng: [] };
+    c.lat.push(r.latitude);
+    c.lng.push(r.longitude);
+    byCountry.set(r.country_code, c);
+  }
+  const median = (v: number[]) => {
+    const s = [...v].sort((a, b) => a - b);
+    const m = s.length >> 1;
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
+  // Median, not mean: one remote campus (Hawaii, Réunion) doesn't drag the anchor into the sea.
+  return new Map([...byCountry].map(([cc, c]) => [cc, [median(c.lat), median(c.lng)]]));
+}
+
+export interface CountryCollaboration {
+  a: string;
+  b: string;
+  paperCount: number;
+  from: [number, number]; // [lng, lat]
+  to: [number, number];
+}
+
+export interface InstitutionCollaborator {
+  id: string;
+  name: string;
+  countryCode: string;
+  paperCount: number;
+  coordinates: [number, number]; // [lng, lat]
+}
+
 export interface InstitutionRow {
   id: string;
   name: string;
@@ -535,7 +567,6 @@ interface ScoredInstitutionRow {
   author_count: number;
 }
 
-
 /** Upper bounds (USD, exclusive) of the APC bands; the last band is everything above. */
 const APC_BANDS = [{ below: 500 }, { below: 1500 }, { below: 2500 }, { below: 3500 }];
 const APC_BAND_LABELS = ['< $500', '$500–1,499', '$1,500–2,499', '$2,500–3,499', '≥ $3,500'];
@@ -562,6 +593,16 @@ export class WorksService implements OnModuleInit {
       ),
   );
   private scored: { source: InstitutionRow[]; rows: ScoredInstitutionRow[] } | null = null;
+  // Country pairs with co-authored papers, strongest first; changes only on re-import.
+  private readonly countryPairs = new RefreshingCache(
+    () => this.loadCountryPairs(),
+    STATS_CACHE_TTL_MS,
+    (e) =>
+      this.logger.error(
+        'Refreshing country collaborations failed; serving the previous ones',
+        e as Error,
+      ),
+  );
 
   constructor(private readonly trino: TrinoService) {}
 
@@ -581,7 +622,7 @@ export class WorksService implements OnModuleInit {
 
   private sortedOnce<T>(source: T[], key: string, sort: () => T[]): T[] {
     let orders = this.sortedBySnapshot.get(source);
-    if (!orders) this.sortedBySnapshot.set(source, (orders = new Map()));
+    if (!orders) this.sortedBySnapshot.set(source, (orders = new Map<string, unknown[]>()));
     let rows = orders.get(key) as T[] | undefined;
     if (!rows) {
       rows = sort();
@@ -838,6 +879,36 @@ export class WorksService implements OnModuleInit {
     `);
   }
 
+  // Country of the papers' institutions (author affiliations). A paper with
+  // authors in several countries counts once for each of them, and once per
+  // country however many of its institutions sit there (the DISTINCT).
+  // length = 2 drops the known-corrupt country codes (see institutionsByCountry).
+  async statsByCountry(filters: WorkFilters = {}, limit?: number) {
+    const where = `WHERE ${buildWorkConditions(filters).join(' AND ')}`;
+    return this.trino.query<{
+      country_code: string;
+      paper_count: number;
+      avg_citations: number;
+      total_citations: number;
+    }>(`
+      SELECT
+        country_code,
+        COUNT(*)            AS paper_count,
+        AVG(cited_by_count) AS avg_citations,
+        SUM(cited_by_count) AS total_citations
+      FROM (
+        SELECT DISTINCT i.country_code, fw.id, fw.cited_by_count
+        FROM (SELECT id, cited_by_count FROM ${LAKEHOUSE}.works ${where}) fw
+        JOIN ${LAKEHOUSE}.work_institutions wi ON wi.work_id = fw.id
+        JOIN ${LAKEHOUSE}.institutions i ON i.institution_id = wi.institution_id
+        WHERE i.country_code IS NOT NULL AND length(i.country_code) = 2
+      ) pc
+      GROUP BY country_code
+      ORDER BY paper_count DESC
+      LIMIT ${boundedLimit(limit, 30, 250)}
+    `);
+  }
+
   async scatterSample(filters: WorkFilters = {}, limit?: number) {
     const conditions = buildWorkConditions(filters);
     conditions.push('publication_year IS NOT NULL');
@@ -1018,15 +1089,22 @@ export class WorksService implements OnModuleInit {
     `);
     const have = new Set(fromPool.map((r) => r.id));
     const missing = extraIds.filter((id) => !have.has(id)).slice(0, 500);
-    const extra = missing.length === 0 ? [] : await this.trino.query<PoolInstitutionRow>(`
+    const extra =
+      missing.length === 0
+        ? []
+        : await this.trino.query<PoolInstitutionRow>(`
       SELECT institution_id AS id, display_name AS name, ${cleanCountryExpr('country_code')} AS country_code,
         latitude, longitude, 0 AS paper_count, 0 AS cited_by_count
       FROM ${LAKEHOUSE}.institutions
       WHERE institution_id IN (${missing.map(sqlString).join(', ')})
     `);
     return [...fromPool, ...extra]
-      .map((r) => ({ ...r, paper_count: Number(r.paper_count) || 0, cited_by_count: Number(r.cited_by_count) || 0 }))
-      .map(withSeededCoords)
+      .map((r) => ({
+        ...r,
+        paper_count: Number(r.paper_count) || 0,
+        cited_by_count: Number(r.cited_by_count) || 0,
+      }))
+      .map(withKnownCoords)
       .filter((r) => r.latitude !== null && r.longitude !== null)
       .map((r) => ({ ...r, latitude: Number(r.latitude), longitude: Number(r.longitude) }));
   }
@@ -1278,7 +1356,7 @@ export class WorksService implements OnModuleInit {
     // score) drive each visual encoding (bar footprint/height/color) on the frontend.
     const rows: ScoredInstitutionRow[] = source
       .filter((r) => r.name !== null)
-      .map(withSeededCoords)
+      .map(withKnownCoords)
       .filter(
         (r) =>
           r.latitude !== null &&
@@ -1301,6 +1379,72 @@ export class WorksService implements OnModuleInit {
       .sort((a, b) => b.rawScore - a.rawScore);
     this.scored = { source, rows };
     return rows;
+  }
+
+  // A paper links two countries when its authors' institutions include both;
+  // each paper counts once per country pair (the DISTINCT), junk works excluded.
+  private async loadCountryPairs() {
+    const rows = await this.trino.query<{ a: string; b: string; paper_count: number }>(`
+      WITH wc AS (
+        SELECT DISTINCT wi.work_id, i.country_code
+        FROM ${LAKEHOUSE}.work_institutions wi
+        JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id
+        JOIN ${LAKEHOUSE}.institutions i ON i.institution_id = wi.institution_id
+        WHERE ${realWorkFilterExpr('w.title')}
+          AND i.country_code IS NOT NULL AND length(i.country_code) = 2
+      )
+      SELECT a.country_code AS a, b.country_code AS b, COUNT(*) AS paper_count
+      FROM wc a JOIN wc b ON a.work_id = b.work_id AND a.country_code < b.country_code
+      GROUP BY a.country_code, b.country_code
+      ORDER BY paper_count DESC
+      LIMIT 500
+    `);
+    return rows.map((r) => ({ a: r.a, b: r.b, paperCount: Number(r.paper_count) || 0 }));
+  }
+
+  async countryCollaborations(limit?: number): Promise<CountryCollaboration[]> {
+    const [pairs, scored] = [await this.countryPairs.get(), await this.getScoredInstitutions()];
+    const anchors = countryAnchors(scored);
+    return pairs
+      .filter((p) => anchors.has(p.a) && anchors.has(p.b))
+      .slice(0, boundedLimit(limit, 150, 500))
+      .map((p) => {
+        const [aLat, aLng] = anchors.get(p.a)!;
+        const [bLat, bLng] = anchors.get(p.b)!;
+        return { ...p, from: [aLng, aLat], to: [bLng, bLat] };
+      });
+  }
+
+  // Institutions sharing papers with one institution, strongest first, with map coordinates.
+  async institutionCollaborators(
+    institutionId: string,
+    limit?: number,
+  ): Promise<InstitutionCollaborator[]> {
+    const rows = await this.trino.query<{ id: string; paper_count: number }>(`
+      SELECT other.institution_id AS id, COUNT(DISTINCT me.work_id) AS paper_count
+      FROM ${LAKEHOUSE}.work_institutions me
+      JOIN ${LAKEHOUSE}.work_institutions other
+        ON other.work_id = me.work_id AND other.institution_id <> me.institution_id
+      JOIN ${LAKEHOUSE}.works w ON w.id = me.work_id
+      WHERE me.institution_id = ${sqlString(institutionId)} AND ${realWorkFilterExpr('w.title')}
+      GROUP BY other.institution_id
+      ORDER BY paper_count DESC
+      LIMIT 200
+    `);
+    const byId = new Map((await this.getScoredInstitutions()).map((r) => [r.id, r]));
+    return rows
+      .filter((r) => byId.has(r.id))
+      .slice(0, boundedLimit(limit, 50, 200))
+      .map((r) => {
+        const inst = byId.get(r.id)!;
+        return {
+          id: r.id,
+          name: inst.name,
+          countryCode: inst.country_code,
+          paperCount: Number(r.paper_count) || 0,
+          coordinates: [inst.longitude, inst.latitude],
+        };
+      });
   }
 
   async institutionsMap(query: MapQuery) {
@@ -1448,7 +1592,7 @@ export class WorksService implements OnModuleInit {
       LIMIT 1
     `);
     if (!rows[0]) return null;
-    const r = withSeededCoords(rows[0]);
+    const r = withKnownCoords(rows[0]);
     return {
       id: r.id,
       name: r.name,

@@ -10,12 +10,18 @@ import { UpdateProfileDto } from './update-profile.dto';
 
 describe('RegisterDto', () => {
   it('accepts a valid email + password', async () => {
-    const dto = plainToInstance(RegisterDto, { email: 'a@b.com', password: 'a-long-enough-password' });
+    const dto = plainToInstance(RegisterDto, {
+      email: 'a@b.com',
+      password: 'a-long-enough-password',
+    });
     expect(await validate(dto)).toHaveLength(0);
   });
 
   it('rejects a malformed email', async () => {
-    const dto = plainToInstance(RegisterDto, { email: 'not-an-email', password: 'a-long-enough-password' });
+    const dto = plainToInstance(RegisterDto, {
+      email: 'not-an-email',
+      password: 'a-long-enough-password',
+    });
     expect((await validate(dto)).length).toBeGreaterThan(0);
   });
 
@@ -34,7 +40,11 @@ describe('RegisterDto', () => {
   });
 
   it('accepts an empty/omitted honeypot field', async () => {
-    const dto = plainToInstance(RegisterDto, { email: 'a@b.com', password: 'a-long-enough-password', website: '' });
+    const dto = plainToInstance(RegisterDto, {
+      email: 'a@b.com',
+      password: 'a-long-enough-password',
+      website: '',
+    });
     expect(await validate(dto)).toHaveLength(0);
   });
 });
@@ -46,7 +56,11 @@ describe('LoginDto', () => {
   });
 
   it('rejects a filled-in honeypot field (bot submission)', async () => {
-    const dto = plainToInstance(LoginDto, { email: 'a@b.com', password: 'anything', website: 'not-empty' });
+    const dto = plainToInstance(LoginDto, {
+      email: 'a@b.com',
+      password: 'anything',
+      website: 'not-empty',
+    });
     expect((await validate(dto)).length).toBeGreaterThan(0);
   });
 });
@@ -70,7 +84,10 @@ describe('ForgotPasswordDto', () => {
 
 describe('ResetPasswordDto', () => {
   it('accepts a token + long-enough new password', async () => {
-    const dto = plainToInstance(ResetPasswordDto, { token: 'abc123', newPassword: 'a-long-enough-password' });
+    const dto = plainToInstance(ResetPasswordDto, {
+      token: 'abc123',
+      newPassword: 'a-long-enough-password',
+    });
     expect(await validate(dto)).toHaveLength(0);
   });
 

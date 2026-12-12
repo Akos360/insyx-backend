@@ -1,4 +1,10 @@
-import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
 
 /** Application account store shared by authentication and profile APIs. */
 @Entity({ name: 'users', schema: 'public', synchronize: false })
@@ -46,6 +52,10 @@ export class User {
 
   @Column({ type: 'timestamptz', nullable: true })
   verifyTokenExpiresAt: Date | null;
+
+  // Refresh tokens carry this number; raising it invalidates every refresh token issued before.
+  @Column({ type: 'int', default: 0 })
+  tokenVersion: number;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

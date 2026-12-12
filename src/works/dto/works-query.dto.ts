@@ -1,5 +1,14 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { multiSortDirPattern, multiSortKeyPattern } from '../../common/multi-sort.util';
 
 const SORT_BY = ['title', 'authors', 'publicationYear', 'field', 'citedByCount'] as const;
