@@ -35,7 +35,7 @@ export default tseslint.config(
   {
     // Specs hand-build mocks (async stubs without await, untyped jest.fn() results);
     // these rules guard production code, in tests they only flag mock plumbing.
-    files: ['**/*.spec.ts', 'test/**/*.ts'],
+    files: ['**/*.spec.ts'],
     rules: {
       '@typescript-eslint/require-await': 'off',
       '@typescript-eslint/no-unsafe-assignment': 'off',

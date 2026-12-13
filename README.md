@@ -9,7 +9,7 @@ REST API for Insyx — a Science-of-Science Explorer. Built with NestJS and Type
 - `@nestjs/jwt` + httpOnly cookies — auth sessions; `bcryptjs` — password hashing; `google-auth-library` — Sign in with Google
 - `helmet` — security headers; `@nestjs/throttler` — rate limiting
 - `Swagger` — auto-generated API docs at `/api`
-- `Jest` — unit and e2e tests
+- `Jest` — unit and integration tests
 - `ESLint` + `Prettier` — linting and formatting
 - `Docker` + `Docker Compose` — containerized local deployment
 
@@ -221,7 +221,6 @@ insyx-backend/
 │   │   └── trino.service.ts
 │   ├── migrations/              # explicit TypeORM migrations for the users table (see Account database migrations)
 │   └── common/                  # force-https middleware, geo/LOD helpers, https-detection util
-├── test/
 ├── Dockerfile
 ├── docker-compose.yml
 ├── package.json
@@ -334,7 +333,6 @@ Both scripts read `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`/`DB_NAME` the same
 
 ```bash
 npm run test          # unit tests — SQL-injection regression suite, DTO validation, auth service/guard, middleware
-npm run test:e2e      # e2e tests
 npm run test:cov      # coverage report
 ```
 
