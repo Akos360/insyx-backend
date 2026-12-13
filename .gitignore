@@ -65,3 +65,4 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 # out of src/, since it's not used by the running app (kept in case it's wanted
 # again). The two entity files alongside it stay tracked.
 data-sample/seed-sample-data.ts
+*.tsbuildinfo
