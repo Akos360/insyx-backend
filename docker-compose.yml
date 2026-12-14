@@ -16,15 +16,16 @@ services:
       # there) — not a Postgres container of this repo's own. host.docker.internal
       # is Docker Desktop's alias for the host machine; 127.0.0.1 here would point
       # at this container itself. That Postgres is a separate docker-compose
-      # project's shared instance (also backs Nessie's catalog), so its own
-      # admin credentials are used rather than this repo's DB_USER/DB_PASSWORD.
+      # project's shared instance (also backs Nessie's catalog), so .env's
+      # DB_USER/DB_PASSWORD must be that instance's admin credentials. No
+      # default: compose refuses to start without them instead of guessing.
       # Hardcoded, not ${DB_HOST:-...}: .env's own DB_HOST (127.0.0.1, for running
       # the backend outside Docker) would otherwise override this default too,
       # same pitfall TRINO_HOST below avoids the same way.
       DB_HOST: host.docker.internal
       DB_PORT: 5432
-      DB_USER: ${DB_USER:-admin}
-      DB_PASSWORD: ${DB_PASSWORD:-password123}
+      DB_USER: ${DB_USER:?set DB_USER in .env}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       DB_NAME: ${DB_NAME:-insyx}
       # insyx-database's Trino runs on the host (a separate docker-compose project),
       # not on this network — host.docker.internal is Docker Desktop's alias for the

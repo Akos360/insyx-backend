@@ -8,10 +8,8 @@ import { RefreshingCache } from '../common/refreshing-cache';
 
 const LAKEHOUSE = 'iceberg.scisci';
 
-// The lakehouse has no institution lat/long yet (flattened work exports carry
-// none), so real OpenAlex locations come from institution-coords.json, filled
-// by src/scripts/fetch-institution-coords.ts (rerun it after importing more
-// works). A real `latitude`/`longitude` value in the DB always wins.
+// The lakehouse has no institution lat/long yet, so locations come from institution-coords.json
+// (filled by src/scripts/fetch-institution-coords.ts). A value stored in the DB always wins.
 function knownCoords(institutionId: string): [number, number] | null {
   return (institutionCoords as unknown as InstitutionCoords)[institutionId] ?? null;
 }
@@ -31,30 +29,29 @@ export interface WorkFilters {
   domain?: string;
   field?: string;
   is_oa?: boolean;
+  // Papers only: leaves out datasets, specimen records, paratext, ... (see SCHOLARLY_TYPES).
+  scholarly?: boolean;
   search?: string;
   limit?: number;
   offset?: number;
-  /** Comma-separated for multi-column sort, e.g. "field,citedByCount". */
+  // Comma-separated for multi-column sort, e.g. "field,citedByCount".
   sortBy?: string;
-  /** Comma-separated, positionally paired with sortBy, e.g. "asc,desc". */
+  // Comma-separated, positionally paired with sortBy, e.g. "asc,desc".
   sortDir?: string;
-  /**
-   * A research's paper pool (see ResearchService). Internal only: never set it
-   * from a request DTO; ValidationPipe's whitelist strips it from HTTP input.
-   */
+  // A research's paper pool. Internal only: ValidationPipe's whitelist strips it from HTTP input.
   pool?: WorkPool;
 }
 
-/** Hand-picked work ids plus an optional live filter definition; the pool is their union. */
+// Hand-picked work ids plus an optional live filter definition; the pool is their union.
 export interface WorkPool {
   ids: string[];
   filters: WorkFilters | null;
 }
 
-/** Upper bound on hand-picked works per research, so the IN (...) list stays a sane query size. */
+// Caps hand-picked works per research, so the IN (...) list stays a sane query size.
 export const MAX_POOL_IDS = 5000;
 
-export interface PoolInstitutionRow {
+interface PoolInstitutionRow {
   id: string;
   name: string | null;
   country_code: string | null;
@@ -74,9 +71,7 @@ export interface Work {
   authors: string;
   is_oa: boolean;
   source_name: string;
-  /** Only set by findAll's search path — a snippet of the abstract around
-   * the match, for when the search term hits the abstract but not the title
-   * (so the title alone wouldn't show why this result matched). */
+  // Set only when searching: the abstract text around the match.
   matchSnippet?: string | null;
 }
 
@@ -142,37 +137,16 @@ function sqlString(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-// Both `authors` and `institutions` have corrupted country_code rows: an
-// OpenAlex institution id got concatenated onto the real code (e.g.
-// "CNI19820366" — verified against institutions.institution_id = 'I19820366',
-// "Chinese Academy of Sciences", confirming "CN" is the real code), or the
-// column holds something else entirely (an institution type like
-// "education", a bare institution id with no country prefix, a department
-// name in French). `{2}` (not `{2,3}`) matters: a greedy {2,3} on
-// "CNI19820366" would consume the leaked "I" too ("CNI", not "CN"), and this
-// corpus has no genuine 3-letter codes to lose by not trying. Anything that
-// doesn't start with exactly 2 uppercase letters becomes NULL rather than
-// showing garbage — there's nothing reliable to recover from those.
+// Some country_code rows are corrupt: an institution id glued onto the code ("CNI19820366")
+// or unrelated text. `{2}`, not `{2,3}`: a greedy match would keep the leaked "I" ("CNI").
+// Anything not starting with 2 uppercase letters becomes NULL.
 function cleanCountryExpr(column: string): string {
   return `regexp_extract(${column}, '^([A-Z]{2})', 1)`;
 }
 
-// Some rows in `works` aren't papers at all — OpenAlex indexed individual data
-// files, images, and specimen/accession codes as standalone "works" during
-// import (confirmed via direct title sampling: e.g. "zprob1.csv", a bare
-// spreadsheet filename, or "SH105761.07FU", a museum specimen accession code).
-// `type` alone can't be used to exclude them: some are mislabeled 'article'
-// (e.g. "Supplementary document for <real paper> - <id>.pdf" is itself typed
-// 'article' even though it's a supplementary attachment, not the paper).
-// Title-suffix matching is the more reliable signal, in two tiers:
-//  - JUNK_EXTENSIONS: suffixes only ever seen as real file extensions in this
-//    corpus — excluded unconditionally.
-//  - AMBIGUOUS_EXTENSIONS: suffixes that are also common endings of
-//    legitimate article titles discussing a named technology (e.g. "...Based
-//    on ASP.NET", "...and D3.js", "...Character.AI") — excluded only when
-//    the whole title is a single whitespace-free token (e.g.
-//    "NonlinearSolve.jl"), i.e. clearly a bare filename, not a sentence that
-//    happens to end that way.
+// Some works are data files or specimen codes ("zprob1.csv", "SH105761.07FU"), some typed 'article',
+// so the title suffix filters them, not `type`. JUNK_EXTENSIONS always exclude; AMBIGUOUS_EXTENSIONS
+// also end real titles ("...and D3.js"), so they exclude only a single-token title.
 const JUNK_EXTENSIONS =
   'jpg|jpeg|png|gif|tif|tiff|bmp|json|zip|txt|tab|csv|wav|nc|docx|xlsx|dll|dm4|gz|xls|h5|bin|mp3|sav|rdata|xml|rtf|rar|mov|nef|avi|dta|mat|zarr|raf|sps|doc|epub|pdf|do|qm|fa';
 const AMBIGUOUS_EXTENSIONS = 'net|com|org|ai|js|jl|model';
@@ -185,13 +159,8 @@ export function realWorkFilterExpr(column = 'title'): string {
   )`;
 }
 
-// Recomputes each author's real (non-junk) paper count and total citations by
-// joining through work_authors -> works with the same filter used everywhere
-// else, instead of trusting authors.works_count/cited_by_count — those are
-// precomputed from the raw (unfiltered) OpenAlex import and would otherwise
-// show e.g. "34 works" for an author whose only "works" turn out to all be
-// duplicate pipeline-output plot files. Expects the outer query to alias
-// `authors` as `a`.
+// Author paper count and citations from real (non-junk) works only; the precomputed
+// authors.works_count/cited_by_count include junk. Expects `authors` aliased as `a`.
 function authorRealStatsJoin(): string {
   return `
   LEFT JOIN (
@@ -203,13 +172,8 @@ function authorRealStatsJoin(): string {
   ) agg ON agg.author_id = a.author_id`;
 }
 
-// Same idea for institutions: works_count/cited_by_count/author_count
-// recomputed from real (non-junk) works only, instead of the precomputed
-// institutions.works_count/cited_by_count columns. The inner DISTINCT dedupes
-// work_institutions' (institution, work) pairs before aggregating — that table
-// has one row per (work, author, institution), so summing cited_by_count
-// without it would multiply a work's citations by its institution's co-author
-// count. Expects the outer query to alias `institutions` as `i`.
+// Same for institutions. The inner DISTINCT dedupes (institution, work) pairs: work_institutions
+// has a row per author, so citations would be multiplied by co-authors. Expects alias `i`.
 function institutionRealStatsJoin(): string {
   return `
   LEFT JOIN (
@@ -233,10 +197,8 @@ function institutionRealStatsJoin(): string {
 
 const SNIPPET_RADIUS = 70;
 
-// A window of text around the first match, so a result that only matched in
-// the abstract (not the title, which is already shown) still shows why.
-// null when the term isn't actually in the text (e.g. the match was in the
-// title instead), so the frontend only renders a snippet line when relevant.
+// Text around the first match, so an abstract-only match still shows why it matched.
+// Null when the term isn't in the text (e.g. it matched the title).
 export function extractMatchSnippet(text: string | null | undefined, term: string): string | null {
   if (!text) return null;
   const idx = text.toLowerCase().indexOf(term.toLowerCase());
@@ -254,9 +216,7 @@ const DEFAULT_PERIODS: [number, number][] = [
   [2020, 2023],
 ];
 
-// `periods` is a validated "YYYY-YYYY,YYYY-YYYY,..." string from ChartFilterDto
-// (its regex already guarantees the shape) — this only checks the semantics
-// regex can't: ascending ranges, a sane year span, and a cap on count.
+// The DTO regex checks the shape; this checks ascending ranges, year bounds and count.
 function parsePeriods(periods: string | undefined): [number, number][] {
   if (!periods) return DEFAULT_PERIODS;
   const ranges = periods.split(',').map((token): [number, number] => {
@@ -293,30 +253,22 @@ export function hIndex(citationCounts: number[]): number {
 
 const EXPORT_ROW_CAP = 20_000;
 const AUTHOR_EXPORT_ROW_CAP = 5_000;
-// The institutions corpus is ~8k total, so this comfortably covers "export everything".
+// The institutions corpus is ~8k, so this covers "export everything".
 const INSTITUTION_EXPORT_ROW_CAP = 10_000;
-// h-index/stats need every one of an author's papers, fetched unpaginated
-// before slicing — a hard cap bounds that single query against a pathological
-// author_id with an unusually large paper count.
+// Author stats need all papers unpaginated; this bounds that query for a pathological author.
 const AUTHOR_PAPERS_CAP = 5_000;
 
 function csvCell(value: string | number | null | undefined): string {
   let str = value === null || value === undefined ? '' : String(value);
-  // Formula-injection guard: a title/name starting with =, +, -, or @ would
-  // execute as a formula when the exported CSV is opened in Excel/Sheets.
-  // A leading apostrophe forces it to be read as literal text instead —
-  // Excel hides the apostrophe itself, so the displayed value is unchanged.
+  // Formula-injection guard: a leading =, +, - or @ runs as a formula in Excel/Sheets.
+  // A leading apostrophe forces literal text, and Excel hides it.
   if (/^[=+\-@]/.test(str)) {
     str = `'${str}`;
   }
   return /["\r\n,]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
 }
 
-// Page size cap for the three browsable lists (works/authors/institutions) —
-// their own "page size" UI offers 50/100/250/1000/"All", where "All" sends
-// this value. Institutions' corpus (~8k) fits under it entirely; works/authors
-// (~100k each) don't — "All" there means "as many as render reasonably",
-// not literally the whole corpus in one response.
+// Page size cap for the works/authors/institutions lists; the UI's "All" option sends this value.
 const MAX_LIST_LIMIT = 1_000;
 
 function boundedLimit(value: number | undefined, fallback = 20, max = 200): number {
@@ -349,6 +301,19 @@ function boundedOffset(value: number | undefined): number {
   return value;
 }
 
+// OpenAlex types that are papers, the same set as qGate (dproject computeQuality.py).
+// The rest is mostly repository and specimen records: about a third of this corpus.
+const SCHOLARLY_TYPES = [
+  'article',
+  'preprint',
+  'book-chapter',
+  'book',
+  'dissertation',
+  'report',
+  'review',
+  'standard',
+];
+
 function buildWorkConditions(filters: WorkFilters): string[] {
   const conditions: string[] = [realWorkFilterExpr('title')];
   const year = optionalYear(filters.year);
@@ -373,6 +338,9 @@ function buildWorkConditions(filters: WorkFilters): string[] {
   if (filters.is_oa !== undefined) {
     conditions.push(`is_oa = ${filters.is_oa ? 'true' : 'false'}`);
   }
+  if (filters.scholarly) {
+    conditions.push(`type IN (${SCHOLARLY_TYPES.map(sqlString).join(', ')})`);
+  }
   if (filters.search) {
     const term = sqlString(`%${filters.search.trim()}%`);
     conditions.push(`(LOWER(title) LIKE LOWER(${term}) OR LOWER(abstract) LIKE LOWER(${term}))`);
@@ -383,10 +351,7 @@ function buildWorkConditions(filters: WorkFilters): string[] {
   return conditions;
 }
 
-/**
- * `(id IN (picked) OR (filter conditions))`: a work is in the pool if it was
- * picked by hand or matches the research's saved filters. Empty pool = FALSE.
- */
+// A work is in the pool if it was picked by hand or matches the saved filters. Empty pool = FALSE.
 export function poolCondition(pool: WorkPool): string {
   const parts: string[] = [];
   const ids = pool.ids.slice(0, MAX_POOL_IDS);
@@ -401,10 +366,8 @@ export function poolCondition(pool: WorkPool): string {
   return parts.length > 0 ? `(${parts.join(' OR ')})` : 'FALSE';
 }
 
-// Author and institution lists are served from in-memory snapshots of the
-// whole (small) entity tables with their real-works statistics: computing
-// those aggregates per request took about 5 s (measured 2 Dec 2026), while
-// filtering and sorting a few hundred thousand rows in memory is instant.
+// Author and institution lists are served from in-memory snapshots: computing the
+// real-works aggregates per request took about 5 s, filtering in memory is instant.
 export interface AuthorRow {
   author_id: string;
   display_name: string;
@@ -415,7 +378,7 @@ export interface AuthorRow {
   hIndex: number;
 }
 
-/** Where a country's arcs start/end: the median location of its institutions. */
+// Where a country's arcs start/end: the median location of its institutions.
 export function countryAnchors(
   rows: { country_code: string | null; latitude: number; longitude: number }[],
 ): Map<string, [number, number]> {
@@ -549,12 +512,9 @@ function sortInstitutions(
   return [...rows].sort((a, b) => bySpecs(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-// The lakehouse import is a batch job, not a live feed: 15 minutes only
-// matters for picking up a re-import without restarting the backend.
+// Data changes only on a batch re-import; the TTL just picks one up without a restart.
 const STATS_CACHE_TTL_MS = 15 * 60 * 1000;
 
-// institutionsMap()'s cached, pre-scored institution list — see the comment
-// on getScoredInstitutions() for why this exists.
 interface ScoredInstitutionRow {
   id: string;
   name: string;
@@ -567,9 +527,14 @@ interface ScoredInstitutionRow {
   author_count: number;
 }
 
-/** Upper bounds (USD, exclusive) of the APC bands; the last band is everything above. */
+// Upper bounds (USD, exclusive) of the APC bands; the last band is everything above.
 const APC_BANDS = [{ below: 500 }, { below: 1500 }, { below: 2500 }, { below: 3500 }];
 const APC_BAND_LABELS = ['< $500', '$500–1,499', '$1,500–2,499', '$2,500–3,499', '≥ $3,500'];
+
+const EMERGING_RECENT_YEARS = 3;
+const EMERGING_BASELINE_YEARS = 5;
+const EMERGING_MIN_PAPERS = 20;
+const TOPIC_TREND_YEARS = 25;
 
 @Injectable()
 export class WorksService implements OnModuleInit {
@@ -671,12 +636,10 @@ export class WorksService implements OnModuleInit {
       'id',
     );
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    // Title is already shown (and highlighted) in the list as-is — the
-    // abstract isn't, so a match found only there would otherwise be
-    // invisible. Only fetched when actively searching.
+    // Abstract is fetched only when searching, to build the match snippet.
     const searchTerm = filters.search?.trim();
 
-    // Sequential, not Promise.all: concurrent queries on the shared TrinoService silently return empty rows.
+    // Sequential, not Promise.all: concurrent Trino queries can silently return empty rows.
     const items = await this.trino.query<Work & { abstract?: string | null }>(`
       SELECT
         id,
@@ -727,10 +690,7 @@ export class WorksService implements OnModuleInit {
     return rows.map((r) => r.domain);
   }
 
-  // length = 2 excludes known-corrupted rows in this dataset (e.g. "FRI3131550300",
-  // an institution id, or a full institution name) where country_code holds
-  // something other than an ISO 3166-1 alpha-2 code — see institutionsByCountry's
-  // own copy of this same filter.
+  // length = 2 excludes corrupt country codes (e.g. "FRI3131550300").
   async authorCountries(): Promise<string[]> {
     const rows = await this.trino.query<{ country_code: string }>(`
       SELECT DISTINCT country_code
@@ -742,8 +702,7 @@ export class WorksService implements OnModuleInit {
     return rows.map((r) => r.country_code);
   }
 
-  // Capped well under the lakehouse's full size — a CSV export is a one-shot in-memory
-  // build (no streaming), and nobody needs more than this many rows in a spreadsheet.
+  // Capped: the CSV is built in memory (no streaming).
   async exportCsv(filters: WorkFilters = {}): Promise<string> {
     const conditions = buildWorkConditions(filters);
     const orderBy = orderByClause(
@@ -855,13 +814,10 @@ export class WorksService implements OnModuleInit {
       ${where}
       GROUP BY field_name
       ORDER BY paper_count DESC
-      LIMIT ${boundedLimit(limit, 20)}
+      LIMIT ${boundedLimit(limit, 200)}
     `);
   }
 
-  // Unlike field (currently a single value in this corpus — see papers-by-field),
-  // publication type has a genuinely useful spread (article/dataset/preprint/
-  // book-chapter/...), so it's a meaningful category chart on its own.
   async statsByType(filters: WorkFilters = {}, limit?: number) {
     const conditions = buildWorkConditions(filters);
     conditions.push('type IS NOT NULL');
@@ -875,14 +831,12 @@ export class WorksService implements OnModuleInit {
       ${where}
       GROUP BY type
       ORDER BY paper_count DESC
-      LIMIT ${boundedLimit(limit, 20)}
+      LIMIT ${boundedLimit(limit, 200)}
     `);
   }
 
-  // Country of the papers' institutions (author affiliations). A paper with
-  // authors in several countries counts once for each of them, and once per
-  // country however many of its institutions sit there (the DISTINCT).
-  // length = 2 drops the known-corrupt country codes (see institutionsByCountry).
+  // A paper counts once per country of its institutions (the DISTINCT).
+  // length = 2 drops corrupt country codes.
   async statsByCountry(filters: WorkFilters = {}, limit?: number) {
     const where = `WHERE ${buildWorkConditions(filters).join(' AND ')}`;
     return this.trino.query<{
@@ -905,7 +859,7 @@ export class WorksService implements OnModuleInit {
       ) pc
       GROUP BY country_code
       ORDER BY paper_count DESC
-      LIMIT ${boundedLimit(limit, 30, 250)}
+      LIMIT ${boundedLimit(limit, 250, 250)}
     `);
   }
 
@@ -928,11 +882,7 @@ export class WorksService implements OnModuleInit {
     `);
   }
 
-  // Grouped by publication type rather than field: with only one field_name
-  // value currently in the corpus, a field x period breakdown degenerates to
-  // a single-series chart. Type (article/dataset/preprint/...) has a real
-  // spread (21 distinct values here), so the period breakdown is actually
-  // informative. Swap back to field_name once the corpus covers more fields.
+  // By type, not field: the corpus has one field_name value. Switch back once it covers more.
   async typePeriodStats(filters: WorkFilters = {}, periods?: string) {
     const conditions = buildWorkConditions(filters);
     conditions.push('type IS NOT NULL');
@@ -952,8 +902,7 @@ export class WorksService implements OnModuleInit {
     return rows.filter((r) => r.period_index !== null);
   }
 
-  // Publisher vs average APC vs OA ratio — only ~5.75% of this corpus carries
-  // APC data, so this is scoped to works that have it rather than the full filter set.
+  // Only ~5.75% of works carry APC data, so this covers just those.
   async apcByPublisher(filters: WorkFilters = {}, limit?: number) {
     const conditions = buildWorkConditions(filters);
     conditions.push('apc_usd IS NOT NULL');
@@ -978,9 +927,7 @@ export class WorksService implements OnModuleInit {
     `);
   }
 
-  // Citations per APC price band: do pricier journals' papers get cited more?
-  // Raw citations favour older papers, so the median sits beside the mean
-  // (a few highly cited papers drag the mean up) and the filters can pin a year range.
+  // Median beside the mean: a few highly cited papers drag the mean up.
   async citationsByApcBand(filters: WorkFilters = {}) {
     const conditions = buildWorkConditions(filters);
     conditions.push('apc_usd IS NOT NULL');
@@ -1009,7 +956,7 @@ export class WorksService implements OnModuleInit {
     return rows.map((r) => ({ ...r, band: APC_BAND_LABELS[r.band_index] }));
   }
 
-  /** The pool's work ids (for freezing a snapshot); at most `cap` + 1, so the caller can tell it overflowed. */
+  // At most `cap` + 1 ids, so the caller can tell the pool overflowed.
   async poolIds(pool: WorkPool, cap = MAX_POOL_IDS): Promise<string[]> {
     const rows = await this.trino.query<{ id: string }>(`
       SELECT id FROM ${LAKEHOUSE}.works
@@ -1020,7 +967,7 @@ export class WorksService implements OnModuleInit {
     return rows.map((r) => r.id);
   }
 
-  /** What a BibTeX entry needs, for every pool work (capped like the CSV export). */
+  // BibTeX fields for every pool work, capped like the CSV export.
   async poolCitations(pool: WorkPool) {
     return this.trino.query<{
       id: string;
@@ -1039,11 +986,10 @@ export class WorksService implements OnModuleInit {
     `);
   }
 
-  /** One page of a research pool's works, most cited first, with the pool's total size. */
   async poolWorks(pool: WorkPool, limit?: number, offset = 0) {
     const where = `WHERE ${buildWorkConditions({ pool }).join(' AND ')}`;
     const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
-    // Sequential, not Promise.all: concurrent queries on the shared client drop rows (see CLAUDE.md).
+    // Sequential, not Promise.all: concurrent Trino queries can silently return empty rows.
     const countRows = await this.trino.query<{ total: number }>(
       `SELECT COUNT(*) AS total FROM ${LAKEHOUSE}.works ${where}`,
     );
@@ -1065,12 +1011,8 @@ export class WorksService implements OnModuleInit {
     return { total: Number(countRows[0]?.total ?? 0), items };
   }
 
-  /**
-   * Institutions behind a research pool's works (for the research map), plus
-   * the `extraIds` institutions (saved to the research directly) even when no
-   * pool work is theirs. (institution, work) pairs are deduped first, as in
-   * institutionRealStatsJoin, so citations aren't multiplied by co-authors.
-   */
+  // Pool works' institutions plus `extraIds` (saved directly) even without pool works.
+  // Pairs are deduped first, as in institutionRealStatsJoin.
   async poolInstitutions(pool: WorkPool, extraIds: string[] = []) {
     const where = `WHERE ${buildWorkConditions({ pool }).join(' AND ')}`;
     const fromPool = await this.trino.query<PoolInstitutionRow>(`
@@ -1128,6 +1070,84 @@ export class WorksService implements OnModuleInit {
       ${where}
       GROUP BY publication_year
       ORDER BY publication_year ASC
+    `);
+  }
+
+  // Leaves out the current, incomplete year: shares of a part-year would mislead.
+  private topicYearSource(filters: WorkFilters): string {
+    const conditions = buildWorkConditions(filters);
+    conditions.push('primary_topic IS NOT NULL');
+    conditions.push('publication_year IS NOT NULL');
+    conditions.push('publication_year < year(current_date)');
+    return `SELECT primary_topic AS topic, publication_year AS y FROM ${LAKEHOUSE}.works WHERE ${conditions.join(' AND ')}`;
+  }
+
+  // Includes each year's total so the chart plots shares: year sizes are very uneven.
+  async topicTrends(filters: WorkFilters = {}, limit?: number) {
+    // Without a year filter, only recent years: small old years make shares swing wildly.
+    const f =
+      filters.year === undefined && filters.yearFrom === undefined
+        ? { ...filters, yearFrom: new Date().getFullYear() - TOPIC_TREND_YEARS }
+        : filters;
+    return this.trino.query<{
+      topic: string;
+      publication_year: number;
+      paper_count: number;
+      year_total: number;
+    }>(`
+      WITH f AS (${this.topicYearSource(f)}),
+      top AS (SELECT topic FROM f GROUP BY topic ORDER BY COUNT(*) DESC LIMIT ${boundedLimit(limit, 8, 12)}),
+      g AS (
+        SELECT y, topic, COUNT(*) AS n, SUM(COUNT(*)) OVER (PARTITION BY y) AS total
+        FROM f GROUP BY y, topic
+      )
+      SELECT g.topic, g.y AS publication_year, g.n AS paper_count, g.total AS year_total
+      FROM g JOIN top ON top.topic = g.topic
+      ORDER BY publication_year, topic
+    `);
+  }
+
+  // Shares, not counts, so a big year doesn't make every topic grow. Baseline + 1 keeps a
+  // new topic finite; a minimum recent count keeps tiny topics off the top.
+  async emergingTopics(filters: WorkFilters = {}, limit?: number) {
+    const hi = 'w.hi';
+    const recentFrom = `${hi} - ${EMERGING_RECENT_YEARS - 1}`;
+    const baseFrom = `${hi} - ${EMERGING_RECENT_YEARS + EMERGING_BASELINE_YEARS - 1}`;
+    const baseTo = `${hi} - ${EMERGING_RECENT_YEARS}`;
+    return this.trino.query<{
+      topic: string;
+      recent: number;
+      baseline: number;
+      recent_total: number;
+      baseline_total: number;
+      recent_from: number;
+      recent_to: number;
+      baseline_from: number;
+      baseline_to: number;
+      growth: number;
+    }>(`
+      WITH f AS (${this.topicYearSource(filters)}),
+      w AS (SELECT MAX(y) AS hi FROM f),
+      c AS (
+        SELECT topic,
+          COUNT_IF(y BETWEEN ${recentFrom} AND ${hi}) AS recent,
+          COUNT_IF(y BETWEEN ${baseFrom} AND ${baseTo}) AS baseline
+        FROM f CROSS JOIN w GROUP BY topic
+      ),
+      t AS (SELECT SUM(recent) AS rt, GREATEST(SUM(baseline), 1) AS bt FROM c),
+      g AS (
+        SELECT c.topic, c.recent, c.baseline, t.rt AS recent_total, t.bt AS baseline_total,
+          ${recentFrom} AS recent_from, ${hi} AS recent_to, ${baseFrom} AS baseline_from, ${baseTo} AS baseline_to,
+          -- DOUBLE, not 1.0: a DECIMAL literal makes Trino round the tiny shares.
+          (CAST(c.recent AS DOUBLE) / t.rt) / (CAST(c.baseline + 1 AS DOUBLE) / t.bt) AS growth
+        FROM c CROSS JOIN t CROSS JOIN w
+        WHERE c.recent >= ${EMERGING_MIN_PAPERS}
+      )
+      SELECT * FROM g
+      -- Only topics whose share actually grew.
+      WHERE growth > 1
+      ORDER BY growth DESC, topic
+      LIMIT ${boundedLimit(limit, 15, 50)}
     `);
   }
 
@@ -1195,8 +1215,6 @@ export class WorksService implements OnModuleInit {
     return new Map([...citationsByAuthor].map(([id, counts]) => [id, hIndex(counts)]));
   }
 
-  // Every author with real-works statistics and h-index, recomputed from
-  // work_authors/works (the precomputed author columns count junk works too).
   private async loadAuthors(): Promise<AuthorRow[]> {
     const rows = await this.trino.query<Omit<AuthorRow, 'hIndex'>>(`
       SELECT a.author_id, a.display_name, a.orcid, ${cleanCountryExpr('a.country_code')} AS country_code,
@@ -1223,11 +1241,7 @@ export class WorksService implements OnModuleInit {
   }
 
   async authorDetail(authorId: string, params: { limit?: number; offset?: number } = {}) {
-    // Identity is looked up unfiltered (not via realWorkFilterExpr): an author
-    // whose *only* works are junk (e.g. a dataset-file bulk-uploader with 34
-    // ".do" replication-script entries and no real papers) still exists as an
-    // author and should show their profile with an empty paper list, not 404.
-    // Only an author_id with zero work_authors rows at all is genuinely unknown.
+    // Unfiltered: an author with only junk works still gets a profile, not a 404.
     const identityRows = await this.trino.query<{
       display_name: string;
       orcid: string | null;
@@ -1264,11 +1278,7 @@ export class WorksService implements OnModuleInit {
       LIMIT ${AUTHOR_PAPERS_CAP}
     `);
 
-    // h-index, and the stats/charts below, all need every paper's data, not
-    // just the page being returned — computed from the full `papers` array
-    // before slicing it. The frontend used to derive these itself from what
-    // it assumed was the complete list; now that `papers` is just one page,
-    // they have to be computed here instead, where the full list still is.
+    // Stats use every paper, so they are computed before slicing out the page.
     const years = papers.map((p) => p.publication_year).filter((y): y is number => Boolean(y));
     const fields = [...new Set(papers.map((p) => p.field).filter((f): f is string => Boolean(f)))];
     const totalCitations = papers.reduce((sum, p) => sum + (p.cited_by_count ?? 0), 0);
@@ -1314,18 +1324,6 @@ export class WorksService implements OnModuleInit {
     };
   }
 
-  /**
-   * The scored, globally-sorted institution list that institutionsMap() pages
-   * through. Every pan/zoom used to re-run this whole query — a join across
-   * institutions/works/authors plus a full in-memory sort — against Trino,
-   * which is why zooming felt sluggish (roughly 1-2s per LOD change even
-   * though the bbox/zoom filtering itself is cheap). The underlying data only
-   * changes on a batch re-import, so it's cached in memory for
-   * INSTITUTIONS_CACHE_TTL_MS: institutionsMap() then does its per-request
-   * bbox-filter-and-slice in plain JS, with no Trino round-trip at all on a
-   * cache hit.
-   */
-  // Every institution with real-works statistics (works, citations, authors).
   private async loadInstitutions(): Promise<InstitutionRow[]> {
     const rows = await this.trino.query<InstitutionRow>(`
       SELECT i.institution_id AS id, i.display_name AS name, ${cleanCountryExpr('i.country_code')} AS country_code,
@@ -1342,18 +1340,12 @@ export class WorksService implements OnModuleInit {
     }));
   }
 
-  /**
-   * The institution snapshot, scored and sorted for the globe; recomputed only
-   * when the snapshot itself changes, so a pan or zoom is a pure in-memory
-   * bbox filter and slice.
-   */
+  // Recomputed only when the snapshot changes, so a pan or zoom is an in-memory filter and slice.
   private async getScoredInstitutions(): Promise<ScoredInstitutionRow[]> {
     const source = await this.institutions.get();
     if (this.scored?.source === source) return this.scored.rows;
 
-    // Three-way weighted importance, used only to decide which institutions survive
-    // the zoom-based LOD cutoff — the individual metrics (not this combined
-    // score) drive each visual encoding (bar footprint/height/color) on the frontend.
+    // Only decides which institutions survive the zoom LOD cutoff; the frontend encodes the raw metrics.
     const rows: ScoredInstitutionRow[] = source
       .filter((r) => r.name !== null)
       .map(withKnownCoords)
@@ -1477,9 +1469,6 @@ export class WorksService implements OnModuleInit {
             workCount,
             authorCount,
             citationCount,
-            // Citations per work — the standard bibliometric impact measure, used
-            // for the bar's color (falls back to 0 for a work-less institution
-            // rather than dividing by zero).
             citationsPerWork: workCount > 0 ? citationCount / workCount : 0,
             score,
             countryCode: r.country_code ?? '',
@@ -1490,12 +1479,7 @@ export class WorksService implements OnModuleInit {
   }
 
   async institutionsByCountry() {
-    // length = 2 excludes known-corrupted rows (e.g. "FRI3131550300", an
-    // institution id leaking into this column instead of its real ISO code) —
-    // also used as the source for the Institutions page's country filter.
-    // Counts real (non-junk) works only — the inner DISTINCT dedupes
-    // work_institutions' (institution, work) pairs before joining to a
-    // country, same reasoning as institutionRealStatsJoin.
+    // length = 2 excludes corrupt country codes; DISTINCT dedupes pairs as in institutionRealStatsJoin.
     const rows = await this.trino.query<{ country_code: string | null; work_count: number }>(`
       SELECT i.country_code, COUNT(*) AS work_count
       FROM (
@@ -1615,7 +1599,7 @@ export class WorksService implements OnModuleInit {
     const offset = boundedOffset(params.offset);
     const where = `WHERE wi.institution_id = ${sqlString(institutionId)} AND ${realWorkFilterExpr('w.title')}`;
 
-    // Sequential, not Promise.all: concurrent queries on the shared TrinoService silently return empty rows.
+    // Sequential, not Promise.all: concurrent Trino queries can silently return empty rows.
     const items = await this.trino.query<{
       author_id: string;
       display_name: string;
@@ -1677,7 +1661,7 @@ export class WorksService implements OnModuleInit {
     const offset = boundedOffset(params.offset);
     const where = `WHERE wi.institution_id = ${sqlString(institutionId)} AND ${realWorkFilterExpr('w.title')}`;
 
-    // Sequential, not Promise.all: concurrent queries on the shared TrinoService silently return empty rows.
+    // Sequential, not Promise.all: concurrent Trino queries can silently return empty rows.
     const items = await this.trino.query<Work>(`
       SELECT DISTINCT
         w.id, w.title, w.publication_year, w.domain, w.field_name AS field, w.cited_by_count,

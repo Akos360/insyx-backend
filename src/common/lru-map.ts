@@ -1,9 +1,5 @@
-/**
- * A Map that keeps at most `max` entries, dropping the least recently used.
- * Used as the response-cache store: cache-manager v7 ignores CacheModule's own
- * `max` option unless a store is passed in, so without this the cache grew
- * with every distinct URL (each globe pan, each search) until out of memory.
- */
+// Response-cache store with at most `max` entries: cache-manager v7 ignores CacheModule's `max`
+// unless a store is passed in, so the cache would grow with every distinct URL.
 export class LruMap<K, V> extends Map<K, V> {
   constructor(private readonly max: number) {
     super();

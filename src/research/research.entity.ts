@@ -12,19 +12,20 @@ import {
 } from 'typeorm';
 import { User } from '../users/user.entity';
 
-/** The live filter half of a research's paper pool; same shape as the chart filters. */
+// The live filter half of a research's paper pool; same shape as the chart filters.
 export interface ResearchFilters {
   domain?: string;
   yearFrom?: number;
   yearTo?: number;
   field?: string;
   is_oa?: boolean;
+  // Papers only, see WorksService SCHOLARLY_TYPES.
+  scholarly?: boolean;
   search?: string;
 }
 
 export type ResearchItemKind = 'work' | 'author' | 'institution';
 
-/** A user's saved research workspace; see notes/RESEARCH_PLAN.md. */
 @Entity({ name: 'research', schema: 'public', synchronize: false })
 export class Research {
   @PrimaryGeneratedColumn('uuid')
@@ -68,7 +69,7 @@ export class Research {
   updatedAt: Date;
 }
 
-/** A work, author or institution saved to a research, by its lakehouse id. */
+// A work, author or institution saved to a research, by its lakehouse id.
 @Entity({ name: 'research_items', schema: 'public', synchronize: false })
 @Unique(['researchId', 'kind', 'refId'])
 export class ResearchItem {
@@ -99,7 +100,7 @@ export class ResearchItem {
   addedAt: Date;
 }
 
-/** Read-only access to a research for another user (e.g. the supervisor). */
+// Read-only access to a research for another user.
 @Entity({ name: 'research_shares', schema: 'public', synchronize: false })
 export class ResearchShare {
   @PrimaryColumn({ type: 'uuid' })

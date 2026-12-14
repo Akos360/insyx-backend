@@ -1,7 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsOptional, IsString, MaxLength } from 'class-validator';
 
-/** Confirmation for deleting the account: the password, or the email for Google-only accounts. */
+// The password, or the email for Google-only accounts.
 export class DeleteAccountDto {
   @ApiPropertyOptional()
   @IsOptional()

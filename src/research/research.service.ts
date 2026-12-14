@@ -21,7 +21,7 @@ import type {
   UpdateResearchItemDto,
 } from './dto/research.dto';
 
-/** Stats series a research can chart: the same names as /works/stats/*. */
+// Same names as /works/stats/*.
 export const RESEARCH_SERIES = [
   'by-year',
   'by-field',
@@ -32,11 +32,12 @@ export const RESEARCH_SERIES = [
   'type-period',
   'apc',
   'apc-citations',
+  'topic-trends',
+  'emerging-topics',
 ] as const;
 export type ResearchSeries = (typeof RESEARCH_SERIES)[number];
 
-/** Drops empty values; no filter left = null (pool is hand-picked works only, not the whole corpus). */
-/** The frozen id list can be 5,000 ids long: send only its size to clients. */
+// The frozen id list can be 5,000 ids long: send only its size to clients.
 function publicFields(r: Research) {
   const { frozenIds, ...rest } = r;
   return { ...rest, frozenCount: frozenIds ? frozenIds.length : null };
@@ -47,6 +48,7 @@ function assertNotFrozen(r: Research) {
     throw new BadRequestException('This research is frozen: unfreeze it to change its paper pool');
 }
 
+// No filter left = null: the pool is hand-picked works only, not the whole corpus.
 export function normalizeFilters(f: ResearchFilters | null | undefined): ResearchFilters | null {
   if (!f) return null;
   const out: ResearchFilters = {};
@@ -55,6 +57,7 @@ export function normalizeFilters(f: ResearchFilters | null | undefined): Researc
   if (f.yearTo !== undefined && f.yearTo !== null) out.yearTo = f.yearTo;
   if (f.field) out.field = f.field;
   if (f.is_oa !== undefined && f.is_oa !== null) out.is_oa = f.is_oa;
+  if (f.scholarly) out.scholarly = true;
   if (f.search?.trim()) out.search = f.search.trim();
   if (out.yearFrom !== undefined && out.yearTo !== undefined && out.yearFrom > out.yearTo) {
     throw new BadRequestException('yearFrom must not be after yearTo');
@@ -72,7 +75,7 @@ export class ResearchService {
     private readonly users: UsersService,
   ) {}
 
-  /** My researches (role owner) and the ones shared with me (role viewer), newest activity first. */
+  // Owned and shared-with-me researches, newest activity first.
   async list(userId: string) {
     const own = await this.researches.find({ where: { userId } });
     const sharedLinks = await this.shares.find({ where: { userId } });
@@ -122,14 +125,14 @@ export class ResearchService {
     );
   }
 
-  /** Someone else's research is a 404, not a 403: its existence isn't revealed. Owner only. */
+  // Someone else's research is a 404, not a 403: its existence isn't revealed.
   async getOwned(userId: string, id: string): Promise<Research> {
     const r = await this.researches.findOne({ where: { id, userId } });
     if (!r) throw new NotFoundException('Research not found');
     return r;
   }
 
-  /** Owner or a user it's shared with (read-only); anyone else gets the same 404. */
+  // Owner or a user it's shared with; anyone else gets the same 404.
   async getReadable(
     userId: string,
     id: string,
@@ -167,7 +170,7 @@ export class ResearchService {
     return { success: true as const };
   }
 
-  /** Idempotent: adding an item that's already saved returns the existing row. */
+  // Idempotent: adding an already saved item returns the existing row.
   async addItem(userId: string, id: string, dto: AddResearchItemDto) {
     const r = await this.getOwned(userId, id);
     if (dto.kind === 'work') assertNotFrozen(r);
@@ -214,7 +217,7 @@ export class ResearchService {
     return this.works.poolWorks(pool, limit, offset);
   }
 
-  /** One /works/stats/* series computed over the pool, further narrowed by the usual chart filters. */
+  // One /works/stats/* series over the pool, narrowed by the usual chart filters.
   async stats(
     userId: string,
     id: string,
@@ -227,6 +230,7 @@ export class ResearchService {
       yearTo: q.yearTo,
       field: q.field,
       is_oa: q.is_oa,
+      scholarly: q.scholarly,
       domain: q.domain,
       pool,
     };
@@ -249,6 +253,10 @@ export class ResearchService {
         return this.works.apcByPublisher(f);
       case 'apc-citations':
         return this.works.citationsByApcBand(f);
+      case 'topic-trends':
+        return this.works.topicTrends(f);
+      case 'emerging-topics':
+        return this.works.emergingTopics(f);
     }
   }
 
@@ -260,7 +268,7 @@ export class ResearchService {
     return rows.map((r) => ({ ...r, saved: savedIds.has(r.id) }));
   }
 
-  /** Snapshot the current pool as a fixed id list, so later data imports don't change its figures. */
+  // A fixed id list, so later data imports don't change the figures.
   async freeze(userId: string, id: string) {
     const r = await this.getOwned(userId, id);
     if (r.frozenIds) return publicFields(r);
@@ -297,7 +305,7 @@ export class ResearchService {
     }));
   }
 
-  /** Read-only access for another existing Insyx account. Owner only, so naming a missing account is fine here. */
+  // Owner only, so revealing that an account is missing is fine here.
   async share(userId: string, id: string, email: string) {
     await this.getOwned(userId, id);
     const target = await this.users.findByEmail(email.trim().toLowerCase());

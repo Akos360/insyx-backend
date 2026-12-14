@@ -6,7 +6,6 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-/** Application account store shared by authentication and profile APIs. */
 @Entity({ name: 'users', schema: 'public', synchronize: false })
 export class User {
   @PrimaryGeneratedColumn('uuid')
@@ -15,7 +14,7 @@ export class User {
   @Column({ type: 'varchar', length: 254, unique: true })
   email: string;
 
-  // Not collected at registration — only ever set via the Settings page.
+  // Not collected at registration, only set via the Settings page.
   @Column({ type: 'varchar', nullable: true })
   name: string | null;
 
@@ -31,11 +30,11 @@ export class User {
   @Column({ type: 'timestamptz', nullable: true })
   lastLoginAt: Date | null;
 
-  // Null for Google-only accounts — login() must reject this explicitly, not call bcrypt.compare(null).
+  // Null for Google-only accounts: login() must reject it, not call bcrypt.compare(null).
   @Column({ type: 'varchar', nullable: true })
   passwordHash: string | null;
 
-  // Google's "sub" claim — set once a user links or signs up via Google.
+  // Google's "sub" claim.
   @Column({ type: 'varchar', unique: true, nullable: true })
   googleId: string | null;
 

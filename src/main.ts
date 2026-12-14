@@ -12,15 +12,11 @@ import { API_PREFIX } from './common/api-version';
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
-  // Behind the frontend's nginx every request comes from nginx's IP; trusting the
-  // last N X-Forwarded-For hops gives req.ip = the real client, which ThrottlerGuard
-  // keys its limits on. A hop count (not `true`) so clients can't spoof their IP.
+  // Behind nginx, trusting the last N X-Forwarded-For hops gives ThrottlerGuard the real client IP.
+  // A hop count, not `true`, so clients can't spoof their IP.
   app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 0));
 
-  // A future breaking change gets its own /v2 instead of mutating this one
-  // out from under every existing client. Swagger (mounted below via its own
-  // explicit app.use(), not a Nest route) is deliberately NOT under this
-  // prefix — /api stays /api regardless of API version.
+  // Swagger is mounted via app.use(), so /api stays outside this prefix.
   app.setGlobalPrefix(API_PREFIX);
 
   app.use(requestLogger);

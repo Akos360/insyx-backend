@@ -140,7 +140,7 @@ export class UsersService {
     await this.users.increment({ id: userId }, 'tokenVersion', 1);
   }
 
-  /** Deletes the account after confirmation: its password, or its email for a Google-only account. */
+  // Confirmation is the password, or the email for a Google-only account.
   async removeConfirmed(
     userId: string,
     confirm: { password?: string; email?: string },

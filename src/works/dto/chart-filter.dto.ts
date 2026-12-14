@@ -9,12 +9,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-
-function toBoolean({ value }: { value: unknown }): boolean | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value === 'boolean') return value;
-  return value === 'true' || value === '1';
-}
+import { toBoolean } from '../../common/to-boolean.util';
 
 export class ChartFilterDto {
   @IsOptional()
@@ -46,9 +41,12 @@ export class ChartFilterDto {
   @IsBoolean()
   is_oa?: boolean;
 
-  // "YYYY-YYYY,YYYY-YYYY,..." — custom period buckets for the type-period
-  // chart (see WorksService.typePeriodStats). Shape is checked here; ascending
-  // order, year bounds, and the 12-range cap are checked in the service.
+  @IsOptional()
+  @Transform(toBoolean)
+  @IsBoolean()
+  scholarly?: boolean;
+
+  // "YYYY-YYYY,..." buckets for the type-period chart. Only the shape is checked here; the rest in the service.
   @IsOptional()
   @IsString()
   @MaxLength(150)

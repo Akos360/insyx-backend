@@ -1,5 +1,4 @@
-// OpenAlex text (titles, names, abstracts) arrives with HTML entities, some
-// double-encoded ("L&amp;#x00E9;vy"); the frontend renders it as plain text.
+// OpenAlex text has HTML entities, some double-encoded ("L&amp;#x00E9;vy"); the frontend renders plain text.
 const NAMED: Record<string, string> = {
   amp: '&',
   lt: '<',
@@ -23,7 +22,7 @@ function decodeOnce(s: string): string {
   });
 }
 
-/** Decodes HTML entities, twice at most to undo double encoding. */
+// Twice at most, to undo double encoding.
 export function decodeHtmlEntities(s: string): string {
   if (!s.includes('&')) return s;
   const once = decodeOnce(s);

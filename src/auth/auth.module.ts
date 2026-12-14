@@ -21,8 +21,7 @@ import { MailerService } from './mailer.service';
   // Profile routes use the same JWT guard and store as authentication.
   controllers: [AuthController, UsersController],
   providers: [AuthService, AuthGuard, MailerService],
-  // JwtModule too: @UseGuards(AuthGuard) in another module (works) builds the
-  // guard there, so its JwtService must be visible in that module.
+  // JwtModule too: AuthGuard used in another module needs JwtService visible there.
   exports: [AuthGuard, JwtModule],
 })
 export class AuthModule {}

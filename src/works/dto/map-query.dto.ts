@@ -9,7 +9,7 @@ export class MapQueryDto {
   @Max(22)
   zoom?: number;
 
-  // No minLng < maxLng check — bbox may wrap the antimeridian (see inBbox() in geo.util.ts).
+  // No minLng < maxLng check: the bbox may wrap the antimeridian.
   @IsOptional()
   @Type(() => Number)
   @IsNumber()

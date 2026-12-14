@@ -1110,6 +1110,33 @@ describe('WorksService institution locations', () => {
     ]);
   });
 
+  it.each([
+    ['topicTrends', (s: WorksService) => s.topicTrends({ field: "AI' OR '1'='1", yearFrom: 2010 })],
+    [
+      'emergingTopics',
+      (s: WorksService) => s.emergingTopics({ field: "AI' OR '1'='1", yearFrom: 2010 }),
+    ],
+  ])(
+    '%s applies the filters (escaped) and leaves out the incomplete current year',
+    async (_, run) => {
+      trino.query.mockResolvedValueOnce([]);
+      await run(service);
+      const sql = trino.query.mock.calls[0][0] as string;
+      expect(sql).toContain("field_name = 'AI'' OR ''1''=''1'");
+      expect(sql).toContain('publication_year >= 2010');
+      expect(sql).toContain('publication_year < year(current_date)');
+    },
+  );
+
+  it('scholarly keeps only paper types, and is off unless asked for', async () => {
+    trino.query.mockResolvedValue([]);
+    await service.statsByYear({ scholarly: true });
+    await service.statsByYear({});
+    const [withIt, without] = trino.query.mock.calls.map((c) => c[0] as string);
+    expect(withIt).toContain("type IN ('article', 'preprint', 'book-chapter'");
+    expect(without).not.toContain('type IN');
+  });
+
   describe('research pool', () => {
     it('is the union of picked ids (escaped) and the saved filters', async () => {
       const query = jest.fn<Promise<never[]>, [string]>(async () => []);

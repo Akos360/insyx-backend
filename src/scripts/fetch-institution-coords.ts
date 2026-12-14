@@ -64,7 +64,7 @@ async function main() {
   try {
     process.loadEnvFile('.env');
   } catch {
-    // no .env: rely on the real environment
+    // No .env: rely on the real environment.
   }
   const outIdx = process.argv.indexOf('--importer-out');
   const importerOut = outIdx > 0 ? process.argv[outIdx + 1] : undefined;

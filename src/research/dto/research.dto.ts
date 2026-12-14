@@ -15,7 +15,7 @@ import {
 } from 'class-validator';
 import type { ResearchItemKind } from '../research.entity';
 
-/** The live filter half of a pool. Same limits as the chart filters (ChartFilterDto). */
+// The live filter half of a pool. Same limits as ChartFilterDto.
 export class ResearchFiltersDto {
   @IsOptional()
   @IsString()
@@ -42,6 +42,10 @@ export class ResearchFiltersDto {
   @IsOptional()
   @IsBoolean()
   is_oa?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  scholarly?: boolean;
 
   @IsOptional()
   @IsString()
@@ -83,14 +87,14 @@ export class UpdateResearchDto {
   @MaxLength(100_000)
   notes?: string | null;
 
-  /** null clears the filter half (pool = hand-picked works only). */
+  // Null clears the filter half (pool = hand-picked works only).
   @IsOptional()
   @ValidateNested()
   @Type(() => ResearchFiltersDto)
   filters?: ResearchFiltersDto | null;
 }
 
-export const ITEM_KINDS: ResearchItemKind[] = ['work', 'author', 'institution'];
+const ITEM_KINDS: ResearchItemKind[] = ['work', 'author', 'institution'];
 
 export class AddResearchItemDto {
   @IsIn(ITEM_KINDS)

@@ -115,13 +115,13 @@ describe('TrinoService', () => {
       });
     });
 
-    it('returns ok:false instead of throwing when the underlying query fails', async () => {
+    it('returns ok:false with a generic message instead of throwing when the query fails', async () => {
       const service = new TrinoService(new ConfigService());
       jest.spyOn(service, 'query').mockRejectedValue(new Error('connection refused'));
 
       await expect(service.health()).resolves.toEqual({
         ok: false,
-        error: 'connection refused',
+        error: 'Trino unavailable',
       });
     });
   });

@@ -4,24 +4,19 @@ export type SortSpec = { key: string; dir: 'ASC' | 'DESC' };
 
 const MAX_SORT_KEYS = 4;
 
-/** Regex matching "key1,key2,..." (up to `max` keys) where each key is one of `keys` — for a DTO's @Matches(). */
+// For a DTO's @Matches(): "key1,key2,..." with up to `max` keys from `keys`.
 export function multiSortKeyPattern(keys: readonly string[], max = MAX_SORT_KEYS): RegExp {
   const alt = keys.join('|');
   return new RegExp(`^(${alt})(,(${alt})){0,${max - 1}}$`);
 }
 
-/** "asc,desc,..." (up to `max`) — for a DTO's @Matches() on the matching sortDir field. */
+// For a DTO's @Matches() on sortDir: "asc,desc,..." with up to `max` entries.
 export function multiSortDirPattern(max = MAX_SORT_KEYS): RegExp {
   return new RegExp(`^(asc|desc)(,(asc|desc)){0,${max - 1}}$`);
 }
 
-/**
- * Parses comma-separated sortBy/sortDir query params into validated (key, dir) pairs,
- * positionally paired (sortDir[i] applies to sortBy[i]) and capped at `max` keys.
- * `columnMap`'s keys are the only values `sortBy` may name — this is the actual
- * injection defense, matching the DTO's regex (defense in depth, same reasoning
- * as the rest of this codebase's SQL-building).
- */
+// sortDir[i] applies to sortBy[i]. Only `columnMap` keys are accepted: this is the actual
+// injection defense, with the DTO regex as a second layer.
 export function parseSortSpecs(
   sortBy: string | undefined,
   sortDir: string | undefined,
@@ -39,10 +34,8 @@ export function parseSortSpecs(
   });
 }
 
-/** Renders validated SortSpecs into a ready-to-interpolate "col1 DIR, col2 DIR, ..., tiebreaker" ORDER BY fragment.
- * `tiebreaker` is the row's unique key: without it, rows with equal sort values
- * (e.g. thousands of works with 0 citations) come back in no fixed order, so
- * OFFSET paging can repeat or skip rows between pages. */
+// `tiebreaker` is a unique key: without it, rows with equal values come back in no fixed order
+// and OFFSET paging can repeat or skip rows.
 export function orderByClause(
   specs: SortSpec[],
   columnMap: Record<string, string>,
@@ -51,9 +44,7 @@ export function orderByClause(
   return [...specs.map((s) => `${columnMap[s.key]} ${s.dir}`), tiebreaker].join(', ');
 }
 
-/** Builds a JS comparator from SortSpecs for cases that can't be sorted in SQL
- * (e.g. a value computed after the query, like h-index) — `accessors` maps the
- * same sort keys to a function reading that field off a result row. */
+// In-memory comparator for values computed after the query (e.g. h-index).
 export function compareBySpecs<T>(
   specs: SortSpec[],
   accessors: Record<string, (row: T) => string | number>,

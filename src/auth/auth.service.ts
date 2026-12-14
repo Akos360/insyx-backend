@@ -22,7 +22,7 @@ const BCRYPT_ROUNDS = 10;
 const INVALID_CREDENTIALS = 'Invalid email or password';
 const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
 const VERIFY_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
-/** Error code the frontend matches to offer "resend the verification email". */
+// Error code the frontend matches to offer "resend the verification email".
 export const EMAIL_NOT_VERIFIED = 'EMAIL_NOT_VERIFIED';
 
 function hashToken(rawToken: string): string {
@@ -33,7 +33,7 @@ function hashToken(rawToken: string): string {
 export class AuthService {
   private readonly googleClient: OAuth2Client;
 
-  /** Invalidates every refresh token issued to this user before now (stored as users.tokenVersion). */
+  // Invalidates every refresh token issued to this user before now (users.tokenVersion).
   async revokeRefreshTokens(userId: string): Promise<void> {
     await this.users.incrementTokenVersion(userId);
   }
@@ -57,7 +57,7 @@ export class AuthService {
     return user;
   }
 
-  /** Emails a fresh single-use link; a newer link replaces the older one. */
+  // A newer single-use link replaces the older one.
   private async sendVerification(userId: string, email: string): Promise<void> {
     const rawToken = randomBytes(32).toString('hex');
     await this.users.setVerifyToken(
@@ -155,9 +155,8 @@ export class AuthService {
 
     const byEmail = await this.users.findByEmail(email);
     if (byEmail) {
-      // An unverified account may have been registered by someone else with this
-      // address before its owner arrived. Google has just proven ownership, so the
-      // account becomes the Google user's alone: drop that password and end its sessions.
+      // An unverified account may have been registered by someone else. Google proved ownership,
+      // so drop that password and end its sessions.
       const takeOver = !byEmail.emailVerified && byEmail.passwordHash !== null;
       if (takeOver) {
         await this.users.updatePassword(byEmail.id, null);
@@ -211,8 +210,7 @@ export class AuthService {
     return this.jwt.signAsync(accessPayload, { expiresIn: ACCESS_TOKEN_TTL });
   }
 
-  // Best-effort: an invalid/missing/already-expired refresh token just means
-  // there's nothing to revoke — logout must still succeed either way.
+  // Best-effort: an invalid or expired refresh token means nothing to revoke; logout still succeeds.
   async revokeByRefreshToken(refreshToken: string | undefined): Promise<void> {
     if (!refreshToken) return;
     try {

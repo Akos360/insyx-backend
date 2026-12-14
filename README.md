@@ -21,28 +21,52 @@ REST API for Insyx — a Science-of-Science Explorer. Built with NestJS and Type
 
 ## API Endpoints
 
+All routes are served under the `/v1` prefix (e.g. `/v1/works`). Everything except `/v1/works/health` and the `/auth` entry points needs a session.
+
 ### Works (lakehouse-backed)
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/works/health` | Lakehouse connectivity check |
+| GET | `/works/health` | Lakehouse connectivity check (public) |
 | GET | `/works/summary` | Corpus-wide summary stats |
 | GET | `/works` | Paginated, searchable, sortable works list |
-| GET | `/works/:id` | Single work detail (type, dates, topics/keywords, license, APC, etc.) |
-| GET | `/works/:id/co-authors` | Co-authors of a given work |
-| GET | `/works/:id/institutions` | Distinct affiliated institutions with latitude/longitude |
-| GET | `/works/:id/topics` | Scored topic assignments for a given work |
-| GET | `/works/fields` | Distinct field values (for filters) |
-| GET | `/works/domains` | Distinct domain values (for filters) |
-| GET | `/works/export` | CSV export of the current filtered/sorted search (capped at 20k rows) |
-| GET | `/works/stats/by-year` | Papers/citations by year |
-| GET | `/works/stats/by-field` | Papers/citations by field |
-| GET | `/works/stats/scatter` | Year-vs-citations scatter data |
-| GET | `/works/stats/field-period` | Field activity across time periods |
-| GET | `/works/stats/oa-ratio` | Open-access ratio by year |
-| GET | `/works/stats/apc-citations` | Mean/median citations per APC price band |
+| GET | `/works/export` | CSV of the current search (capped at 20k rows) |
+| GET | `/works/fields`, `/works/domains` | Distinct values for filters |
+| GET | `/works/:id` | Single work detail (type, dates, topics/keywords, license, APC, institutions) |
+| GET | `/works/:id/co-authors` | Co-authors of a work |
+| GET | `/works/:id/institutions` | Affiliated institutions with coordinates |
+| GET | `/works/:id/topics` | Scored topic assignments of a work |
+| GET | `/works/stats/by-year` | Papers and citations per year |
+| GET | `/works/stats/by-field` | Papers and citations per field |
+| GET | `/works/stats/by-type` | Papers and citations per work type |
+| GET | `/works/stats/by-country` | Papers and citations per country |
+| GET | `/works/stats/scatter` | Year-vs-citations sample |
+| GET | `/works/stats/type-period` | Work types across time periods |
+| GET | `/works/stats/oa-ratio` | Open-access share per year |
+| GET | `/works/stats/apc` | Average APC per journal |
+| GET | `/works/stats/apc-citations` | Citations per APC price band |
+| GET | `/works/stats/topic-trends` | Top topics per year (last 25 complete years by default) |
+| GET | `/works/stats/emerging-topics` | Topics growing fastest: last 3 years vs the 5 before |
+| GET | `/works/authors` | Searchable, paginated author list |
+| GET | `/works/authors/countries` | Countries for the author filter |
+| GET | `/works/authors/export` | Author list as CSV |
+| GET | `/works/authors/:authorId` | Author detail and their works |
+| GET | `/works/institutions` | Searchable, paginated, sortable institution list |
+| GET | `/works/institutions/export` | Institution list as CSV |
+| GET | `/works/institutions/search` | Flat institution search (globe panel) |
+| GET | `/works/institutions/map` | Zoom/bbox-scoped GeoJSON of institutions |
+| GET | `/works/institutions/by-country` | Work count per country (choropleth) |
+| GET | `/works/collaborations/countries` | Country pairs with co-authored papers |
+| GET | `/works/institutions/:id` | Institution detail (type, homepage, ROR, coordinates, totals) |
+| GET | `/works/institutions/:id/works` | Works of an institution |
+| GET | `/works/institutions/:id/authors` | Authors of an institution |
+| GET | `/works/institutions/:id/collaborators` | Institutions it co-authors with most |
 
-Research workspaces (login required). Reads are open to the owner and to accounts it is shared with; writes are owner-only; anyone else gets a 404. A research's paper pool is its hand-picked works plus every work matching its saved filters; see `notes/RESEARCH_PLAN.md` in the workspace root.
+Common filters on `/works`, `/works/export` and `/works/stats/*`: `yearFrom`, `yearTo`, `domain`, `field`, and `scholarly=true` (papers only: article, preprint, book, book-chapter, dissertation, report, review, standard; hides datasets and specimen records). Stats also take `limit`.
+
+### Research workspaces
+
+Login required. Reads are open to the owner and to accounts it is shared with; writes are owner-only; anyone else gets a 404. A research's paper pool is its hand-picked works plus every work matching its saved filters (same filters as above); see `notes/RESEARCH_PLAN.md` in the workspace root.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
@@ -58,15 +82,6 @@ Research workspaces (login required). Reads are open to the owner and to account
 | DELETE | `/research/:id/shares/:userId` | Stop sharing |
 | GET | `/research/:id/export.csv` | The pool as CSV |
 | GET | `/research/:id/citations` | Per-paper fields for BibTeX (the frontend builds the `.bib`) |
-| GET | `/works/authors` | Searchable, paginated author list |
-| GET | `/works/authors/:authorId` | Single author detail + their works |
-| GET | `/works/institutions/map` | Zoom/bbox-scoped GeoJSON using stored institution coordinates |
-| GET | `/works/institutions` | Searchable, paginated, sortable institution list (name/worksCount/citedByCount) |
-| GET | `/works/institutions/search` | Flat institution search (used by the globe explorer panel) |
-| GET | `/works/institutions/by-country` | Total work count per country (ISO alpha-2), for a choropleth map |
-| GET | `/works/institutions/:id` | Single institution detail (type, homepage, ROR, coordinates, totals) |
-| GET | `/works/institutions/:id/works` | Works for a given institution |
-| GET | `/works/institutions/:id/authors` | Authors affiliated with a given institution |
 
 Work detail includes an `institutions` array with `id`, `name`, `country_code`,
 `latitude`, and `longitude`. A work can belong to multiple institutions through
@@ -120,7 +135,7 @@ function, matching how map zoom itself is already a log2 scale of resolution.
 | POST | `/auth/reset-password` | Set a new password from a reset link, then auto-login |
 | POST | `/auth/google` | Log in or register via a Google ID token |
 
-Interactive docs available at `http://localhost:3000/api` when the server is running.
+Interactive docs available at `http://127.0.0.1:3000/api` when the server is running.
 
 ### User profiles
 
@@ -158,18 +173,14 @@ migrations, as plain SQL, applied directly to that repo's Postgres (`001_users.s
 rather than in a Postgres container of this repo's own: `docker-compose.yml` points
 `DB_HOST`/`DB_PORT` at `host.docker.internal:5432` (Docker Desktop's alias for the host,
 since that Postgres runs in insyx-database's own, separate docker-compose project) using
-that instance's own admin credentials, not this repo's `DB_USER`/`DB_PASSWORD`. Those two
+that instance's own admin credentials, which `.env`'s `DB_USER`/`DB_PASSWORD` must hold (no default: compose refuses to start without them). Those two
 SQL files only run automatically via Postgres's init-script mechanism on a brand-new, empty
 data volume — on an existing one (e.g. this project's dev environment), apply them manually
 once: `docker exec postgres psql -U <user> -d postgres -c "CREATE DATABASE insyx"`, then
 `docker exec -i postgres psql -U <user> -d insyx < conf/postgres/migrations/001_users.sql`
 and the same for `002_users_auth_compat.sql`.
 
-Google sign-in already exists in the pulled main branch and is preserved. This
-branch adds compatible storage and profile APIs rather than a second sign-in flow.
-`emailVerified` starts false for pre-existing accounts whose verification status is
-unknown, and true for newly verified Google registrations or links. `lastLoginAt`
-is nullable and reserved for future login auditing.
+`emailVerified` starts false for accounts whose verification status is unknown. `lastLoginAt` is nullable and unused for now.
 
 
 ## Authentication
@@ -178,7 +189,7 @@ Sessions are stateless JWTs delivered as httpOnly cookies (never readable/settab
 - `access_token` — 15 minutes, path `/`
 - `refresh_token` — 7 days, path scoped to `/auth/refresh` only
 
-Users live in `insyx-database`'s own Postgres (a dedicated `insyx` database there — see [Account database migrations](#account-database-migrations) — reached over `host.docker.internal` from this repo's container), not a Postgres of this repo's own, and separate from the Trino/Iceberg scientific data. Passwords are hashed with `bcryptjs`. Google sign-in uses Google's Identity Services ID-token flow (`google-auth-library` verifies the token; no client secret is involved). Password-reset links currently just log to the server console (`MailerService`) — no real email provider is wired up yet; that's the one file to replace once one is chosen.
+Users live in `insyx-database`'s own Postgres (a dedicated `insyx` database there — see [Account database migrations](#account-database-migrations) — reached over `host.docker.internal` from this repo's container), not a Postgres of this repo's own, and separate from the Trino/Iceberg scientific data. Passwords are hashed with `bcryptjs`. Google sign-in uses Google's Identity Services ID-token flow (`google-auth-library` verifies the token; no client secret is involved). Reset and verification emails go out over SMTP (`MailerService`, `SMTP_*` + `MAIL_FROM` env vars); with `SMTP_HOST` empty the link is only logged (`docker logs insyx-backend`), which is how local dev reads it.
 
 A user record also carries `name` and `affiliation` (both nullable, only ever set via the frontend's Account page — never collected at registration). `PATCH /auth/me` updates any of name/email/affiliation, and optionally changes the password (requires `currentPassword` unless the account has none yet, e.g. a Google-only signup setting its first password).
 
@@ -205,7 +216,7 @@ insyx-backend/
 │   │   ├── auth.controller.ts
 │   │   ├── auth.service.ts
 │   │   ├── auth.guard.ts
-│   │   ├── mailer.service.ts   # interim: logs reset links to the console, swap for a real provider later
+│   │   ├── mailer.service.ts   # SMTP mail; logs the link instead when SMTP_HOST is empty
 │   │   └── dto/
 │   ├── users/                  # application accounts and current-user profile APIs
 │   │   ├── user.entity.ts
@@ -253,11 +264,11 @@ From this repo's root:
 docker compose up --build
 ```
 
-This starts `insyx-backend` on `http://localhost:3000`, connecting to `insyx-database`'s
+This starts `insyx-backend` on `http://127.0.0.1:3000`, connecting to `insyx-database`'s
 Postgres over `http://host.docker.internal:5432` for accounts and its Trino over
 `http://host.docker.internal:8080` for bibliometric data. There's no Postgres container
 in this repo's own `docker-compose.yml` anymore.
-- Backend: `http://localhost:3000`
+- Backend: `http://127.0.0.1:3000`
 
 Rebuild backend only:
 
@@ -303,7 +314,7 @@ Known gaps at this stage:
 - **No HTTPS.** Passwords and cookies travel unencrypted; acceptable on the institute
   network only. Before opening the address to the internet, put a TLS proxy (e.g. Caddy)
   in front of port 8081 and set `TRUST_PROXY_HOPS=2` in `.env`.
-- **Password reset** links are only written to the backend log (`docker logs insyx-backend`); no email is sent.
+- **Email** needs `SMTP_*` set in `.env`; without it reset/verification links are only written to the backend log.
 - **Google sign-in** won't work on a bare IP over http: Google accepts only https origins
   with a domain (or localhost). It needs the domain + HTTPS step first, then a real
   `GOOGLE_CLIENT_ID` (and `VITE_GOOGLE_CLIENT_ID` in the frontend `.env`).
@@ -323,11 +334,7 @@ Copy `.env.example` to `.env` first and fill in real values — at minimum `JWT_
 
 ## Data Utilities
 
-Two standalone, Postgres-backed data-loading scripts previously lived in this repo (`src/import-data.ts`, plus `seed-sample-data.ts` + two TypeORM entity files) for the Papers/Authors/Institutions stack this app used before it moved entirely onto the Trino lakehouse (`WorksModule`). Neither is used by the running app anymore, so both have been moved to a sibling `data-sample/` folder outside `insyx-backend/` entirely (not part of any git repo) — kept around in case either dataset is wanted again for local inspection, not meant to be re-integrated into this repo without being asked:
-- `import-data.ts` — bulk-imports the real 100k-record OpenAlex export (`ai_subfield_100k_all_columns.json`, also moved there)
-- `seed-sample-data.ts` — ~46 hand-picked, hardcoded real papers (not derived from the JSON export)
-
-Both scripts read `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`/`DB_NAME` the same way the main app does, which now point at `insyx-database`'s shared Postgres (the `insyx` database holding accounts) — point either at a separate local Postgres via env var overrides before running it, rather than against that shared instance.
+The old Postgres seed/import scripts (`import-data.ts`, `seed-sample-data.ts`) now live in the sibling `data-sample/` folder, outside this repo. The running app doesn't use them; point them at a separate local Postgres, not the shared accounts database.
 
 ## Tests
 
@@ -339,17 +346,11 @@ npm run test:cov      # coverage report
 For local non-Docker backend runs against a host-based Trino, set:
 
 ```bash
-$env:TRINO_HOST="http://localhost:8080"
+$env:TRINO_HOST="http://127.0.0.1:8080"
 npm run start:dev
 ```
 
-## Lakehouse Demo Endpoints
+## Quick Check
 
-Open these in a browser after the lakehouse and backend are running:
-
-- `http://localhost:3000/works/health`
-- `http://localhost:3000/works/summary`
-- `http://localhost:3000/works?limit=10`
-- `http://localhost:3000/works/stats/by-year`
-- `http://localhost:3000/works/stats/by-field`
-- `http://localhost:3000/works/institutions/map`
+- `http://127.0.0.1:3000/v1/works/health` (public) shows whether Trino is reachable.
+- Swagger UI at `http://127.0.0.1:3000/api` lists every endpoint; the rest need a logged-in session cookie.

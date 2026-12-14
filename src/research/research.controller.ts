@@ -31,10 +31,7 @@ import {
 
 type AuthedRequest = Request & { user?: AccessTokenPayload };
 
-/**
- * A user's saved research workspaces (notes/RESEARCH_PLAN.md). Reads are open to
- * the owner and to users it's shared with; every write is owner-only.
- */
+// Reads are open to the owner and users it's shared with; every write is owner-only.
 @ApiTags('research')
 @UseGuards(AuthGuard)
 @Controller('research')

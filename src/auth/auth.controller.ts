@@ -28,7 +28,7 @@ import { VerifyEmailDto } from './dto/verify-email.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { REFRESH_COOKIE_PATH } from '../common/api-version';
 
-// Tighter than the app's 300/60s global default — login/register need real brute-force resistance.
+// Tighter than the global default: login and register need brute-force resistance.
 const AUTH_THROTTLE = { default: { limit: 5, ttl: 60_000 } };
 
 function cookieOptions(req: Request, maxAgeMs: number, path: string): CookieOptions {
@@ -48,8 +48,7 @@ function setAuthCookies(
   refreshToken: string,
 ): void {
   res.cookie('access_token', accessToken, cookieOptions(req, ACCESS_TOKEN_TTL_MS, '/'));
-  // Scoped to .../auth (not '/'), so it isn't sent on every request —
-  // but still covers /auth/logout, which needs to read it to revoke it.
+  // Scoped to /auth, not '/', but still covers /auth/logout, which reads it to revoke it.
   res.cookie(
     'refresh_token',
     refreshToken,

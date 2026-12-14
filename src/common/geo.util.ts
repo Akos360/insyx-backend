@@ -6,12 +6,7 @@ export interface MapQuery {
   maxLat: number;
 }
 
-/**
- * Max institutions returned per zoom level — ensures something always shows.
- * Smooth exponential in zoom (zoom levels are themselves a log2 scale of map
- * resolution, so growing the count exponentially with zoom is what "log
- * scaled" LOD actually means here), not a hand-picked step function.
- */
+// Max institutions per zoom level. Exponential, since zoom is itself a log2 scale.
 export function maxCount(zoom: number): number {
   return Math.round(Math.min(3000, Math.max(10, 30 * Math.pow(1.72, zoom))));
 }
@@ -19,7 +14,7 @@ export function maxCount(zoom: number): number {
 export function inBbox(lat: number, lng: number, q: MapQuery): boolean {
   if (lat < q.minLat || lat > q.maxLat) return false;
   if (q.minLng <= q.maxLng) return lng >= q.minLng && lng <= q.maxLng;
-  return lng >= q.minLng || lng <= q.maxLng; // antimeridian wrap
+  return lng >= q.minLng || lng <= q.maxLng; // Antimeridian wrap.
 }
 
 export function emptyFC() {

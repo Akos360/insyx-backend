@@ -25,8 +25,9 @@ import { ResearchModule } from './research/research.module';
         type: 'postgres' as const,
         host: config.get<string>('DB_HOST', 'localhost'),
         port: config.get<number>('DB_PORT', 5433),
-        username: config.get<string>('DB_USER', 'insyx'),
-        password: config.get<string>('DB_PASSWORD', 'insyx'),
+        // No fallback: a missing env var must stop startup, not log in with a guessable default.
+        username: config.getOrThrow<string>('DB_USER'),
+        password: config.getOrThrow<string>('DB_PASSWORD'),
         database: config.get<string>('DB_NAME', 'insyx'),
         ssl: config.get<string>('DB_SSL') === 'true' ? { rejectUnauthorized: false } : false,
         entities: [User, Research, ResearchItem, ResearchShare],

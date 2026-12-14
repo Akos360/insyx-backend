@@ -1,6 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-/** Persists refresh-token revocation (logout, password change, "log out everywhere") across restarts. */
+// Persists refresh-token revocation (logout, password change, "log out everywhere") across restarts.
 export class UserTokenVersion1791450000005 implements MigrationInterface {
   name = 'UserTokenVersion1791450000005';
 

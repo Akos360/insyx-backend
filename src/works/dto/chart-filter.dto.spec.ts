@@ -53,3 +53,14 @@ describe('ChartFilterDto — periods', () => {
     expect(errors.length).toBeGreaterThan(0);
   });
 });
+
+describe('ChartFilterDto — scholarly', () => {
+  it.each([
+    ['true', true],
+    ['false', false],
+  ])('scholarly=%s becomes %s (not Boolean("false") === true)', async (raw, expected) => {
+    const dto = plainToInstance(ChartFilterDto, { scholarly: raw });
+    expect(await validate(dto)).toHaveLength(0);
+    expect(dto.scholarly).toBe(expected);
+  });
+});

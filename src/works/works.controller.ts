@@ -13,21 +13,16 @@ import { WorksCacheInterceptor } from './works-cache.interceptor';
 import { AuthGuard } from '../auth/auth.guard';
 import { Public } from '../auth/public.decorator';
 
-// Applied controller-wide: every route here is a read-only GET against the
-// Trino lakehouse, safe to cache. WorksCacheInterceptor itself excludes
-// /works/health (must reflect the live connection) and /works/export (a
-// streamed CSV via @Res(), which bypasses the interceptor's response
-// capture) — see works-cache.interceptor.ts.
+// Every route is a read-only GET, safe to cache; WorksCacheInterceptor excludes health and export.
 @ApiTags('works (lakehouse)')
 @Controller('works')
-// Every data route needs a logged-in user (product decision, Dec 2026); guards run
-// before interceptors, so the response cache never serves an anonymous request.
+// Guards run before interceptors, so the response cache never serves an anonymous request.
 @UseGuards(AuthGuard)
 @UseInterceptors(WorksCacheInterceptor)
 export class WorksController {
   constructor(private readonly works: WorksService) {}
 
-  @Public() // monitoring must work without a session
+  @Public() // Monitoring must work without a session.
   @Get('health')
   @ApiOperation({ summary: 'Check the Trino/Iceberg connection' })
   health() {
@@ -51,6 +46,7 @@ export class WorksController {
       domain: q.domain,
       field: q.field,
       is_oa: q.is_oa,
+      scholarly: q.scholarly,
       limit: q.limit ?? 50,
       offset: q.offset ?? 0,
       sortBy: q.sortBy,
@@ -82,6 +78,7 @@ export class WorksController {
       domain: q.domain,
       field: q.field,
       is_oa: q.is_oa,
+      scholarly: q.scholarly,
       sortBy: q.sortBy,
       sortDir: q.sortDir,
     });
@@ -143,6 +140,18 @@ export class WorksController {
   @ApiOperation({ summary: 'Mean and median citations per APC price band' })
   citationsByApcBand(@Query() q: ChartFilterDto) {
     return this.works.citationsByApcBand(q);
+  }
+
+  @Get('stats/topic-trends')
+  @ApiOperation({ summary: "The largest primary topics' paper counts per year, with year totals" })
+  topicTrends(@Query() q: ChartFilterDto) {
+    return this.works.topicTrends(q);
+  }
+
+  @Get('stats/emerging-topics')
+  @ApiOperation({ summary: 'Topics whose share of papers grew most in the last complete years' })
+  emergingTopics(@Query() q: ChartFilterDto) {
+    return this.works.emergingTopics(q);
   }
 
   // Must come before the generic :id route below, or Nest matches "authors" as a work id.
@@ -221,8 +230,7 @@ export class WorksController {
     return this.works.institutionsByCountry();
   }
 
-  // Must come before the generic institutions/:id route below, same reasoning
-  // as institutions/map and institutions/search above.
+  // Must come before the generic institutions/:id route below.
   @Get('institutions/export')
   @ApiOperation({ summary: 'Export the current filtered/sorted institution search as CSV' })
   async exportInstitutionsCsv(@Query() q: InstitutionsQueryDto, @Res() res: Response) {
@@ -273,8 +281,7 @@ export class WorksController {
     return this.works.institutionAuthors(id, { limit: q.limit, offset: q.offset });
   }
 
-  // Must come after institutions/map, institutions/search, and institutions/:id/* above,
-  // or Nest matches "map"/"search" as this route's :id instead.
+  // Must come after the other institutions/* routes, or Nest matches "map"/"search" as :id.
   @Get('institutions/:id')
   @ApiOperation({ summary: 'Single institution detail' })
   getInstitution(@Param('id') id: string) {

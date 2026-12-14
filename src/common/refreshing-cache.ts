@@ -1,10 +1,5 @@
-/**
- * Holds one expensively computed value (e.g. a corpus-wide aggregate) and
- * refreshes it in the background once it is older than `ttlMs`, serving the
- * previous value meanwhile. Concurrent callers share one in-flight load, so an
- * expired cache never triggers the same heavy query several times at once.
- * The very first call (or the first after a failed initial load) waits.
- */
+// Serves the previous value while refreshing in the background after `ttlMs`.
+// Concurrent callers share one in-flight load; only the first load (or a retry after it failed) waits.
 export class RefreshingCache<T> {
   private value: T | undefined;
   private loadedAt = 0;

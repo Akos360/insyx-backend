@@ -10,16 +10,9 @@ import {
   Min,
 } from 'class-validator';
 import { multiSortDirPattern, multiSortKeyPattern } from '../../common/multi-sort.util';
+import { toBoolean } from '../../common/to-boolean.util';
 
 const SORT_BY = ['title', 'authors', 'publicationYear', 'field', 'citedByCount'] as const;
-export type WorksSortBy = (typeof SORT_BY)[number];
-
-// @Type(() => Boolean) would coerce any non-empty string, including "false", to true.
-function toBoolean({ value }: { value: unknown }): boolean | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value === 'boolean') return value;
-  return value === 'true' || value === '1';
-}
 
 export class WorksQueryDto {
   @IsOptional()
@@ -63,8 +56,12 @@ export class WorksQueryDto {
   @IsBoolean()
   is_oa?: boolean;
 
-  // 200 was too low for the "rows per page" UI's 1000/"All" options —
-  // see WorksService.MAX_LIST_LIMIT, which this mirrors.
+  @IsOptional()
+  @Transform(toBoolean)
+  @IsBoolean()
+  scholarly?: boolean;
+
+  // Mirrors WorksService.MAX_LIST_LIMIT.
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -78,8 +75,7 @@ export class WorksQueryDto {
   @Min(0)
   offset?: number;
 
-  // Comma-separated for multi-column sort, e.g. "field,citedByCount" with
-  // sortDir "asc,desc" — positionally paired. Up to 4 keys.
+  // Comma-separated, e.g. "field,citedByCount" with sortDir "asc,desc". Up to 4 keys.
   @IsOptional()
   @IsString()
   @MaxLength(80)

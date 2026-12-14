@@ -4,10 +4,8 @@ import { ConfigService } from '@nestjs/config';
 import { decodeHtmlEntities } from './html-entities';
 
 const QUERY_TIMEOUT_S = 60;
-// Backstop for when Trino never answers at all (TCP stall, Trino down mid-query),
-// which the server-side limit above can't cover.
-// shortcut: the abandoned query may still be running when the queue moves on,
-// briefly allowing two concurrent queries; acceptable for a stalled-connection edge case.
+// Backstop for when Trino never answers (TCP stall), which the server-side limit can't cover.
+// shortcut: the abandoned query may still run when the queue moves on; fine for a rare stall.
 const CLIENT_TIMEOUT_MS = (QUERY_TIMEOUT_S + 10) * 1000;
 
 export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -21,9 +19,8 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 @Injectable()
 export class TrinoService implements OnModuleInit {
   private readonly logger = new Logger(TrinoService.name);
-  // Several independent clients, each with its own one-at-a-time queue (see
-  // query()), so one slow query (an export, a cold aggregate) no longer blocks
-  // every other visitor. TRINO_CONCURRENCY sets how many (default 2).
+  // Several clients, each with its own queue, so one slow query doesn't block every visitor.
+  // TRINO_CONCURRENCY sets how many (default 2).
   private clients: Trino[] = [];
   private queues: Promise<unknown>[] = [];
   private pending: number[] = [];
@@ -48,8 +45,7 @@ export class TrinoService implements OnModuleInit {
         schema,
         // BasicAuth required even with no Trino authenticator: it's the only way to get the X-Trino-User header sent.
         auth: new BasicAuth(user, password),
-        // Trino itself kills any query running longer than this, so one runaway
-        // query can't hold the serialized queue (below) for everyone.
+        // Trino kills longer queries, so a runaway query can't hold a queue.
         session: { query_max_execution_time: `${QUERY_TIMEOUT_S}s` },
       });
     this.clients = Array.from({ length: concurrency }, create);
@@ -60,9 +56,8 @@ export class TrinoService implements OnModuleInit {
     );
   }
 
-  // Concurrent queries on one trino-client instance silently return empty
-  // rows (a known trino-client issue), so each client runs one query at a
-  // time; a new query goes to the client with the fewest queued queries.
+  // Concurrent queries on one trino-client instance silently return empty rows, so each client
+  // runs one at a time; a new query goes to the least busy client.
   async query<T = Record<string, unknown>>(sql: string): Promise<T[]> {
     const i = this.pending.indexOf(Math.min(...this.pending));
     this.pending[i]++;
@@ -80,9 +75,7 @@ export class TrinoService implements OnModuleInit {
       let columns: string[] = [];
 
       for await (const chunk of iter) {
-        // trino-client hands back a failed query (syntax error, timeout, Trino
-        // overloaded) as a chunk with `error`, it never throws — without this a
-        // failure silently looked like an empty result.
+        // trino-client returns a failed query as a chunk with `error` and never throws.
         if (chunk.error) {
           throw new Error(`Trino ${chunk.error.errorName}: ${chunk.error.message}`);
         }
@@ -113,11 +106,10 @@ export class TrinoService implements OnModuleInit {
     try {
       const rows = await this.query('SELECT current_catalog AS catalog, current_schema AS schema');
       return { ok: true, rows };
-    } catch (error) {
-      // /works/health exists specifically to report a down connection, not
-      // to throw one — a Trino outage must come back as a clean { ok: false }
-      // the caller can render, not an unhandled 500.
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } catch {
+      // An outage returns { ok: false }, not a 500. The route is public, so the driver's
+      // message (hosts, SQL) stays in the log only.
+      return { ok: false, error: 'Trino unavailable' };
     }
   }
 }
