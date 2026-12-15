@@ -1,6 +1,5 @@
 import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { TrinoService } from '../database/trino.service';
-import { MapQuery, maxCount, inBbox, emptyFC } from '../common/geo.util';
 import { parseSortSpecs, orderByClause, compareBySpecs } from '../common/multi-sort.util';
 import institutionCoords from './institution-coords.json';
 import type { InstitutionCoords } from './institution-coords.util';
@@ -1340,12 +1339,12 @@ export class WorksService implements OnModuleInit {
     }));
   }
 
-  // Recomputed only when the snapshot changes, so a pan or zoom is an in-memory filter and slice.
+  // Recomputed only when the snapshot changes.
   private async getScoredInstitutions(): Promise<ScoredInstitutionRow[]> {
     const source = await this.institutions.get();
     if (this.scored?.source === source) return this.scored.rows;
 
-    // Only decides which institutions survive the zoom LOD cutoff; the frontend encodes the raw metrics.
+    // Orders institutions for the globe's level of detail; the frontend encodes the raw metrics.
     const rows: ScoredInstitutionRow[] = source
       .filter((r) => r.name !== null)
       .map(withKnownCoords)
@@ -1439,38 +1438,25 @@ export class WorksService implements OnModuleInit {
       });
   }
 
-  async institutionsMap(query: MapQuery) {
+  // Every institution with a location, biggest first; `rank` drives the globe's zoom-based detail.
+  async institutionsMap() {
     const scored = await this.getScoredInstitutions();
-    if (!scored.length) return emptyFC();
-
-    const maxRaw = scored.reduce((m, r) => Math.max(m, r.rawScore), 0) || 1;
-    const limit = maxCount(query.zoom);
-
-    const features = scored
-      .map((r) => {
-        const score = r.rawScore / maxRaw;
-        return { r, score, lat: r.latitude, lng: r.longitude };
-      })
-      .filter(({ lat, lng }) => inBbox(lat, lng, query))
-      .slice(0, limit);
-
     return {
       type: 'FeatureCollection' as const,
-      features: features.map(({ r, score, lat, lng }) => {
+      features: scored.map((r, rank) => {
         const workCount = Number(r.works_count);
-        const authorCount = Number(r.author_count);
         const citationCount = Number(r.cited_by_count);
         return {
           type: 'Feature' as const,
           id: r.id,
-          geometry: { type: 'Point' as const, coordinates: [lng, lat] },
+          geometry: { type: 'Point' as const, coordinates: [r.longitude, r.latitude] },
           properties: {
             name: r.name,
             workCount,
-            authorCount,
+            authorCount: Number(r.author_count),
             citationCount,
             citationsPerWork: workCount > 0 ? citationCount / workCount : 0,
-            score,
+            rank,
             countryCode: r.country_code ?? '',
           },
         };
@@ -1545,6 +1531,8 @@ export class WorksService implements OnModuleInit {
     return [header.join(','), ...lines].join('\r\n');
   }
 
+  // Stats come from the cached institution snapshot (the same numbers as the list); only the
+  // descriptive columns are read here, as a one-row lookup instead of a full stats aggregation.
   async getInstitution(id: string) {
     const rows = await this.trino.query<{
       id: string;
@@ -1555,27 +1543,15 @@ export class WorksService implements OnModuleInit {
       ror: string | null;
       latitude: number | null;
       longitude: number | null;
-      works_count: number;
-      cited_by_count: number;
     }>(`
-      SELECT i.institution_id AS id, i.display_name AS name, i.country_code, i.institution_type,
-        i.homepage_url, i.ror, i.latitude, i.longitude,
-        COALESCE(wagg.real_works_count, 0) AS works_count, COALESCE(wagg.real_cited_by_count, 0) AS cited_by_count
-      FROM ${LAKEHOUSE}.institutions i
-      LEFT JOIN (
-        SELECT institution_id, COUNT(*) AS real_works_count, COALESCE(SUM(cited_by_count), 0) AS real_cited_by_count
-        FROM (
-          SELECT DISTINCT wi.institution_id, wi.work_id, w.cited_by_count
-          FROM ${LAKEHOUSE}.work_institutions wi
-          JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id
-          WHERE wi.institution_id = ${sqlString(id)} AND ${realWorkFilterExpr('w.title')}
-        ) dw
-        GROUP BY institution_id
-      ) wagg ON wagg.institution_id = i.institution_id
-      WHERE i.institution_id = ${sqlString(id)}
+      SELECT institution_id AS id, display_name AS name, ${cleanCountryExpr('country_code')} AS country_code,
+        institution_type, homepage_url, ror, latitude, longitude
+      FROM ${LAKEHOUSE}.institutions
+      WHERE institution_id = ${sqlString(id)}
       LIMIT 1
     `);
     if (!rows[0]) return null;
+    const stats = (await this.institutions.get()).find((r) => r.id === id);
     const r = withKnownCoords(rows[0]);
     return {
       id: r.id,
@@ -1586,8 +1562,9 @@ export class WorksService implements OnModuleInit {
       ror: r.ror,
       latitude: r.latitude,
       longitude: r.longitude,
-      workCount: Number(r.works_count),
-      citationCount: Number(r.cited_by_count),
+      workCount: stats?.works_count ?? 0,
+      citationCount: stats?.cited_by_count ?? 0,
+      authorCount: stats?.author_count ?? 0,
     };
   }
 
@@ -1599,60 +1576,62 @@ export class WorksService implements OnModuleInit {
     const offset = boundedOffset(params.offset);
     const where = `WHERE wi.institution_id = ${sqlString(institutionId)} AND ${realWorkFilterExpr('w.title')}`;
 
-    // Sequential, not Promise.all: concurrent Trino queries can silently return empty rows.
-    const items = await this.trino.query<{
+    const from = `
+      FROM ${LAKEHOUSE}.work_institutions wi
+      JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id
+      JOIN ${LAKEHOUSE}.authors a ON a.author_id = wi.author_id`;
+    const { items, total } = await this.pageWithTotal<{
       author_id: string;
       display_name: string;
       orcid: string | null;
       country_code: string | null;
       works_count: number;
       cited_by_count: number;
-    }>(`
-      SELECT DISTINCT a.author_id, a.display_name, a.orcid, a.country_code,
+    }>(
+      `SELECT DISTINCT a.author_id, a.display_name, a.orcid, a.country_code,
         COALESCE(agg.real_works_count, 0) AS works_count, COALESCE(agg.real_cited_by_count, 0) AS cited_by_count
-      FROM ${LAKEHOUSE}.work_institutions wi
-      JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id
-      JOIN ${LAKEHOUSE}.authors a ON a.author_id = wi.author_id
-      ${authorRealStatsJoin()}
-      ${where}
-      ORDER BY cited_by_count DESC, a.author_id
-      OFFSET ${offset} LIMIT ${limit}
-    `);
-    const countRows = await this.trino.query<{ total: number }>(`
-      SELECT COUNT(DISTINCT a.author_id) AS total
-      FROM ${LAKEHOUSE}.work_institutions wi
-      JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id
-      JOIN ${LAKEHOUSE}.authors a ON a.author_id = wi.author_id
-      ${where}
-    `);
-    return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+      ${from} ${authorRealStatsJoin()} ${where}`,
+      'cited_by_count DESC, author_id',
+      { limit, offset },
+      `SELECT COUNT(DISTINCT a.author_id) AS total ${from} ${where}`,
+    );
+    return { items, total, limit, offset };
   }
 
-  async searchInstitutions(q: string) {
-    const term = sqlString(`%${q}%`);
-    const rows = await this.trino.query<{
-      id: string;
-      name: string;
-      country_code: string;
-      works_count: number;
-      cited_by_count: number;
-      latitude: number | null;
-      longitude: number | null;
-    }>(`
-      SELECT institution_id AS id, display_name AS name, country_code, works_count, cited_by_count, latitude, longitude
-      FROM ${LAKEHOUSE}.institutions
-      WHERE LOWER(display_name) LIKE LOWER(${term})
-      ORDER BY works_count DESC
-      LIMIT 20
+  // One page plus the total row count in a single Trino query (a window count over the distinct
+  // rows); the separate count query only runs for a page past the end, which has no row to carry it.
+  private async pageWithTotal<T>(
+    distinctSql: string,
+    orderBy: string,
+    { limit, offset }: { limit: number; offset: number },
+    countSql: string,
+  ): Promise<{ items: T[]; total: number }> {
+    const rows = await this.trino.query<T & { total_rows: number }>(`
+      SELECT *, COUNT(*) OVER () AS total_rows FROM (${distinctSql}) page
+      ORDER BY ${orderBy}
+      OFFSET ${offset} LIMIT ${limit}
     `);
-    return rows.map((r) => ({
+    if (rows.length) {
+      const total = Number(rows[0].total_rows) || 0;
+      for (const row of rows) delete (row as Partial<typeof row>).total_rows;
+      return { items: rows, total };
+    }
+    if (offset === 0) return { items: [], total: 0 };
+    const countRows = await this.trino.query<{ total: number }>(countSql);
+    return { items: [], total: Number(countRows[0]?.total ?? 0) };
+  }
+
+  // Searches the cached institution snapshot, so stats, country and coords match listInstitutions.
+  async searchInstitutions(q: string) {
+    const rows = filterInstitutions(await this.sortedInstitutions(), { search: q }).slice(0, 20);
+    return rows.map(withKnownCoords).map((r) => ({
       id: r.id,
       name: r.name,
       countryCode: r.country_code ?? '',
       latitude: r.latitude,
       longitude: r.longitude,
-      workCount: Number(r.works_count),
-      citationCount: Number(r.cited_by_count),
+      workCount: r.works_count,
+      citationCount: r.cited_by_count,
     }));
   }
 
@@ -1661,23 +1640,18 @@ export class WorksService implements OnModuleInit {
     const offset = boundedOffset(params.offset);
     const where = `WHERE wi.institution_id = ${sqlString(institutionId)} AND ${realWorkFilterExpr('w.title')}`;
 
-    // Sequential, not Promise.all: concurrent Trino queries can silently return empty rows.
-    const items = await this.trino.query<Work>(`
-      SELECT DISTINCT
+    const from = `
+      FROM ${LAKEHOUSE}.work_institutions wi
+      JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id`;
+    const { items, total } = await this.pageWithTotal<Work>(
+      `SELECT DISTINCT
         w.id, w.title, w.publication_year, w.domain, w.field_name AS field, w.cited_by_count,
         w.authors, w.is_oa, w.source_name
-      FROM ${LAKEHOUSE}.work_institutions wi
-      JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id
-      ${where}
-      ORDER BY w.cited_by_count DESC, w.id
-      OFFSET ${offset} LIMIT ${limit}
-    `);
-    const countRows = await this.trino.query<{ total: number }>(`
-      SELECT COUNT(DISTINCT w.id) AS total
-      FROM ${LAKEHOUSE}.work_institutions wi
-      JOIN ${LAKEHOUSE}.works w ON w.id = wi.work_id
-      ${where}
-    `);
-    return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+      ${from} ${where}`,
+      'cited_by_count DESC, id',
+      { limit, offset },
+      `SELECT COUNT(DISTINCT w.id) AS total ${from} ${where}`,
+    );
+    return { items, total, limit, offset };
   }
 }

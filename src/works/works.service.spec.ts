@@ -91,11 +91,6 @@ describe('WorksService SQL building', () => {
       expect(sql).toContain(`WHERE wa.author_id = '${escaped}'`);
     });
 
-    it('searchInstitutions', async () => {
-      const [sql] = await capture(() => service.searchInstitutions(payload));
-      expect(sql).toContain(`LIKE LOWER('%${escaped}%')`);
-    });
-
     it('institutionWorks', async () => {
       const [sql] = await capture(() => service.institutionWorks(payload));
       expect(sql).toContain(`WHERE wi.institution_id = '${escaped}'`);
@@ -432,28 +427,39 @@ describe('WorksService SQL building', () => {
       expect(sql).toMatch(/LIMIT\s+\d+/i);
     });
 
-    it('institutionWorks honors an explicit limit/offset and returns a total count alongside the page', async () => {
-      let call = 0;
+    it('institutionWorks honors an explicit limit/offset and returns the total from the same query', async () => {
       trino.query.mockImplementation(async (sql: string) => {
         queries.push(sql);
-        call += 1;
-        return call === 1 ? [{ id: 'W1' }] : [{ total: 42 }];
+        return [{ id: 'W1', total_rows: 42 }];
       });
       const result = await service.institutionWorks('inst-1', { limit: 10, offset: 20 });
+      expect(queries).toHaveLength(1);
       expect(queries[0]).toContain('OFFSET 20 LIMIT 10');
+      expect(queries[0]).toContain('COUNT(*) OVER ()');
       expect(result).toEqual({ items: [{ id: 'W1' }], total: 42, limit: 10, offset: 20 });
     });
 
-    it('institutionAuthors honors an explicit limit/offset and returns a total count alongside the page', async () => {
+    it('institutionAuthors honors an explicit limit/offset and returns the total from the same query', async () => {
+      trino.query.mockImplementation(async (sql: string) => {
+        queries.push(sql);
+        return [{ author_id: 'A1', total_rows: 7 }];
+      });
+      const result = await service.institutionAuthors('inst-1', { limit: 5, offset: 10 });
+      expect(queries).toHaveLength(1);
+      expect(queries[0]).toContain('OFFSET 10 LIMIT 5');
+      expect(result).toEqual({ items: [{ author_id: 'A1' }], total: 7, limit: 5, offset: 10 });
+    });
+
+    it('a page past the end still reports the total via a count query', async () => {
       let call = 0;
       trino.query.mockImplementation(async (sql: string) => {
         queries.push(sql);
         call += 1;
-        return call === 1 ? [{ author_id: 'A1' }] : [{ total: 7 }];
+        return call === 1 ? [] : [{ total: 42 }];
       });
-      const result = await service.institutionAuthors('inst-1', { limit: 5, offset: 10 });
-      expect(queries[0]).toContain('OFFSET 10 LIMIT 5');
-      expect(result).toEqual({ items: [{ author_id: 'A1' }], total: 7, limit: 5, offset: 10 });
+      const result = await service.institutionWorks('inst-1', { limit: 10, offset: 100 });
+      expect(queries[1]).toContain('COUNT(DISTINCT w.id)');
+      expect(result).toEqual({ items: [], total: 42, limit: 10, offset: 100 });
     });
   });
 
@@ -480,15 +486,33 @@ describe('WorksService SQL building', () => {
     });
 
     it('institutionsMap recomputes works_count/cited_by_count via the same real-works join', async () => {
-      const [sql] = await capture(() => service.institutionsMap({} as any));
+      const [sql] = await capture(() => service.institutionsMap());
       expect(sql).toContain(realWorkFilterExpr('w.title'));
       expect(sql).toContain('COALESCE(wagg.real_works_count, 0) AS works_count');
     });
 
-    it('getInstitution recomputes works_count/cited_by_count scoped to the one institution', async () => {
-      const [sql] = await capture(() => service.getInstitution('inst-1'));
-      expect(sql).toContain(realWorkFilterExpr('w.title'));
-      expect(sql).toContain('COALESCE(wagg.real_works_count, 0) AS works_count');
+    it('getInstitution takes its stats from the cached snapshot, the same numbers as the list', async () => {
+      trino.query
+        .mockResolvedValueOnce([
+          { id: 'inst-1', name: 'X', country_code: 'SK', latitude: 1, longitude: 2 },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'inst-1',
+            name: 'X',
+            country_code: 'SK',
+            latitude: 1,
+            longitude: 2,
+            works_count: 7,
+            cited_by_count: 70,
+            author_count: 3,
+          },
+        ]);
+      const result = await service.getInstitution('inst-1');
+      expect(trino.query.mock.calls[0][0]).toContain(
+        "regexp_extract(country_code, '^([A-Z]{2})', 1) AS country_code",
+      );
+      expect(result).toMatchObject({ workCount: 7, citationCount: 70, authorCount: 3 });
     });
 
     it('institutionsByCountry sums real (non-junk) works per country', async () => {
@@ -746,13 +770,7 @@ describe('WorksService SQL building', () => {
         inst('I1', 'Alpha', { latitude: 48.1, longitude: 17.1, works_count: 3 }),
       ]);
       await service.listInstitutions({});
-      const map = await service.institutionsMap({
-        zoom: 2,
-        minLng: -180,
-        minLat: -85,
-        maxLng: 180,
-        maxLat: 85,
-      });
+      const map = await service.institutionsMap();
       expect(map.features.map((f) => f.id)).toEqual(['I1']);
       expect(trino.query).toHaveBeenCalledTimes(1);
     });
@@ -917,7 +935,6 @@ describe('WorksService SQL building', () => {
 describe('WorksService institution locations', () => {
   let service: WorksService;
   let trino: { query: jest.Mock };
-  const world = { zoom: 0, minLat: -90, maxLat: 90, minLng: -180, maxLng: 180 };
   const institution = (id: string, latitude: number | null, longitude: number | null) => ({
     id,
     name: id,
@@ -935,7 +952,7 @@ describe('WorksService institution locations', () => {
 
   it('uses exact stored coordinates in longitude/latitude order, including zero', async () => {
     trino.query.mockResolvedValue([institution('I1', 48.15, 17.1), institution('I2', 0, 0)]);
-    const result = await service.institutionsMap(world);
+    const result = await service.institutionsMap();
     expect(result.features.map((f) => f.geometry.coordinates)).toEqual([
       [17.1, 48.15],
       [0, 0],
@@ -951,7 +968,7 @@ describe('WorksService institution locations', () => {
   describe('falls back to institution-coords.json when the DB has no lat/long', () => {
     it('institutionsMap fills in the seeded coordinate when latitude/longitude are null', async () => {
       trino.query.mockResolvedValue([institution(SEEDED_ID, null, null)]);
-      const result = await service.institutionsMap(world);
+      const result = await service.institutionsMap();
       expect(result.features.map((f) => f.geometry.coordinates)).toEqual([
         [SEEDED_LNG, SEEDED_LAT],
       ]);
@@ -959,13 +976,13 @@ describe('WorksService institution locations', () => {
 
     it('institutionsMap prefers a real stored coordinate over the seed when both exist', async () => {
       trino.query.mockResolvedValue([institution(SEEDED_ID, 1, 2)]);
-      const result = await service.institutionsMap(world);
+      const result = await service.institutionsMap();
       expect(result.features.map((f) => f.geometry.coordinates)).toEqual([[2, 1]]);
     });
 
     it('institutionsMap still excludes an institution with no real coordinate and no seed entry', async () => {
       trino.query.mockResolvedValue([institution('not-in-the-seed-file', null, null)]);
-      const result = await service.institutionsMap(world);
+      const result = await service.institutionsMap();
       expect(result.features).toEqual([]);
     });
 
@@ -980,13 +997,40 @@ describe('WorksService institution locations', () => {
           ror: null,
           latitude: null,
           longitude: null,
-          works_count: 0,
-          cited_by_count: 0,
         },
       ]);
+      trino.query.mockResolvedValueOnce([]);
       const result = await service.getInstitution(SEEDED_ID);
       expect(result?.latitude).toBe(SEEDED_LAT);
       expect(result?.longitude).toBe(SEEDED_LNG);
+    });
+
+    it('searchInstitutions matches the cached snapshot by name, biggest first, with seeded coords', async () => {
+      trino.query.mockResolvedValueOnce([
+        { ...institution('I-small', 1, 2), name: 'Small Univ', works_count: 1, author_count: 1 },
+        { ...institution(SEEDED_ID, null, null), name: 'Middle East Univ', author_count: 3 },
+        { ...institution('I-other', 1, 2), name: 'Other', author_count: 1 },
+      ]);
+      expect(await service.searchInstitutions('UNIV')).toEqual([
+        {
+          id: SEEDED_ID,
+          name: 'Middle East Univ',
+          countryCode: 'SK',
+          latitude: SEEDED_LAT,
+          longitude: SEEDED_LNG,
+          workCount: 5,
+          citationCount: 10,
+        },
+        {
+          id: 'I-small',
+          name: 'Small Univ',
+          countryCode: 'SK',
+          latitude: 1,
+          longitude: 2,
+          workCount: 1,
+          citationCount: 10,
+        },
+      ]);
     });
 
     it('getInstitution prefers a real stored coordinate over the seed', async () => {
@@ -1000,10 +1044,9 @@ describe('WorksService institution locations', () => {
           ror: null,
           latitude: 5,
           longitude: 6,
-          works_count: 0,
-          cited_by_count: 0,
         },
       ]);
+      trino.query.mockResolvedValueOnce([]);
       const result = await service.getInstitution(SEEDED_ID);
       expect(result?.latitude).toBe(5);
       expect(result?.longitude).toBe(6);
@@ -1019,20 +1062,22 @@ describe('WorksService institution locations', () => {
       institution('I5', NaN, 17),
       institution('I6', 48, Infinity),
     ]);
-    expect(await service.institutionsMap(world)).toEqual({
+    expect(await service.institutionsMap()).toEqual({
       type: 'FeatureCollection',
       features: [],
     });
   });
 
-  it('filters by the actual location and supports antimeridian bounds', async () => {
+  it('returns every located institution, biggest first, with its rank', async () => {
     trino.query.mockResolvedValue([
-      institution('east', 0, 179),
-      institution('west', 0, -179),
-      institution('outside', 0, 17),
+      { ...institution('small', 0, 179), works_count: 1, cited_by_count: 0 },
+      { ...institution('big', 0, -179), works_count: 900, cited_by_count: 5000 },
     ]);
-    const result = await service.institutionsMap({ ...world, minLng: 170, maxLng: -170 });
-    expect(result.features.map((f) => f.id)).toEqual(['east', 'west']);
+    const result = await service.institutionsMap();
+    expect(result.features.map((f) => [f.id, f.properties.rank])).toEqual([
+      ['big', 0],
+      ['small', 1],
+    ]);
   });
 
   it('returns affiliations in work detail without multiplying the work row', async () => {

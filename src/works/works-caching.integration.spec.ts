@@ -17,6 +17,7 @@ describe('WorksController response caching', () => {
     service = {
       health: jest.fn().mockResolvedValue({ ok: true }),
       summary: jest.fn().mockResolvedValue({ works: 1 }),
+      searchInstitutions: jest.fn().mockResolvedValue([]),
       institutionsMap: jest.fn().mockResolvedValue({ type: 'FeatureCollection', features: [] }),
       exportCsv: jest.fn().mockResolvedValue('id,title\n1,Example'),
       exportAuthorsCsv: jest.fn().mockResolvedValue('Name\nJane Doe'),
@@ -54,13 +55,9 @@ describe('WorksController response caching', () => {
   });
 
   it('caches each distinct query string separately, not the bare route', async () => {
-    await request(app.getHttpServer())
-      .get('/works/institutions/map?zoom=1&minLng=-10&maxLng=10&minLat=-10&maxLat=10')
-      .expect(200);
-    await request(app.getHttpServer())
-      .get('/works/institutions/map?zoom=5&minLng=-10&maxLng=10&minLat=-10&maxLat=10')
-      .expect(200);
-    expect(service.institutionsMap).toHaveBeenCalledTimes(2);
+    await request(app.getHttpServer()).get('/works/institutions/search?q=oxford').expect(200);
+    await request(app.getHttpServer()).get('/works/institutions/search?q=cambridge').expect(200);
+    expect(service.searchInstitutions).toHaveBeenCalledTimes(2);
   });
 
   it('never caches /works/health — it must reflect the live Trino connection on every call', async () => {

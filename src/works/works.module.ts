@@ -6,9 +6,11 @@ import { LruMap } from '../common/lru-map';
 import { WorksController } from './works.controller';
 import { WorksService } from './works.service';
 import { WorksCacheInterceptor } from './works-cache.interceptor';
+import { WorksCacheWarmer } from './works-cache.warmer';
 
 // In-memory response cache keyed by path + query. One process, so no Redis; swap the store if scaled out.
-const RESPONSE_CACHE_TTL_MS = 5 * 60 * 1000;
+// Data changes only on re-import; the default (unfiltered) requests are kept warm by WorksCacheWarmer.
+const RESPONSE_CACHE_TTL_MS = 60 * 60 * 1000;
 
 // LruMap caps entries; TTL-only eviction would grow with every search/filter/sort combination.
 // shortcut: bounded by entry count, not bytes; cap response size if memory becomes a problem.
@@ -24,7 +26,7 @@ const RESPONSE_CACHE_MAX_ENTRIES = 500;
     }),
   ],
   controllers: [WorksController],
-  providers: [WorksService, WorksCacheInterceptor],
+  providers: [WorksService, WorksCacheInterceptor, WorksCacheWarmer],
   exports: [WorksService],
 })
 export class WorksModule {}

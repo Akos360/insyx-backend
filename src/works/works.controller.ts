@@ -6,7 +6,6 @@ import { WorksQueryDto } from './dto/works-query.dto';
 import { ChartFilterDto, ScatterQueryDto } from './dto/chart-filter.dto';
 import { AuthorsQueryDto } from './dto/authors-query.dto';
 import { InstitutionsQueryDto } from './dto/institutions-query.dto';
-import { MapQueryDto } from './dto/map-query.dto';
 import { SearchQueryDto } from './dto/search-query.dto';
 import { PaginationQueryDto } from './dto/pagination-query.dto';
 import { WorksCacheInterceptor } from './works-cache.interceptor';
@@ -201,15 +200,9 @@ export class WorksController {
   }
 
   @Get('institutions/map')
-  @ApiOperation({ summary: 'LOD-scored institution map features for the globe' })
-  institutionsMap(@Query() q: MapQueryDto) {
-    return this.works.institutionsMap({
-      zoom: q.zoom ?? 0,
-      minLng: q.minLng ?? -180,
-      minLat: q.minLat ?? -90,
-      maxLng: q.maxLng ?? 180,
-      maxLat: q.maxLat ?? 90,
-    });
+  @ApiOperation({ summary: 'Every located institution, ranked, for the globe' })
+  institutionsMap() {
+    return this.works.institutionsMap();
   }
 
   @Get('collaborations/countries')
@@ -221,7 +214,7 @@ export class WorksController {
   @Get('institutions/search')
   @ApiOperation({ summary: 'Quick institution name search, for the globe panel/search bar' })
   searchInstitutions(@Query() q: SearchQueryDto) {
-    return this.works.searchInstitutions(q.q ?? '');
+    return this.works.searchInstitutions(q.q);
   }
 
   @Get('institutions/by-country')

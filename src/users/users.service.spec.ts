@@ -37,8 +37,21 @@ describe('UsersService', () => {
 
   it('create lower-cases the stored email', async () => {
     const user = await service.create('Person@Example.COM', 'hash');
-    expect(repo.create).toHaveBeenCalledWith({ email: 'person@example.com', passwordHash: 'hash' });
+    expect(repo.create).toHaveBeenCalledWith({
+      email: 'person@example.com',
+      passwordHash: 'hash',
+      name: null,
+    });
     expect(user.email).toBe('person@example.com');
+  });
+
+  it('create stores the registration name when given', async () => {
+    await service.create('person@example.com', 'hash', 'Jane Doe');
+    expect(repo.create).toHaveBeenCalledWith({
+      email: 'person@example.com',
+      passwordHash: 'hash',
+      name: 'Jane Doe',
+    });
   });
 
   it('findById looks up by raw id', async () => {

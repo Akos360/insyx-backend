@@ -117,6 +117,19 @@ describe('AuthService', () => {
       expect(user.email).toBe('person@example.com');
     });
 
+    it('passes the optional name through to the created user', async () => {
+      users.findByEmail.mockResolvedValue(null);
+      users.create.mockResolvedValue(makeUser());
+
+      await service.register('person@example.com', 'a-long-enough-password', 'Jane Doe');
+
+      expect(users.create).toHaveBeenCalledWith(
+        'person@example.com',
+        expect.any(String),
+        'Jane Doe',
+      );
+    });
+
     it('rejects a duplicate email', async () => {
       users.findByEmail.mockResolvedValue(makeUser());
 

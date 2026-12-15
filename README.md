@@ -53,11 +53,11 @@ All routes are served under the `/v1` prefix (e.g. `/v1/works`). Everything exce
 | GET | `/works/authors/:authorId` | Author detail and their works |
 | GET | `/works/institutions` | Searchable, paginated, sortable institution list |
 | GET | `/works/institutions/export` | Institution list as CSV |
-| GET | `/works/institutions/search` | Flat institution search (globe panel) |
-| GET | `/works/institutions/map` | Zoom/bbox-scoped GeoJSON of institutions |
+| GET | `/works/institutions/search` | Institution name search, top 20 by works (globe panel); `q` required, blank is 400 |
+| GET | `/works/institutions/map` | GeoJSON of every located institution, biggest first |
 | GET | `/works/institutions/by-country` | Work count per country (choropleth) |
 | GET | `/works/collaborations/countries` | Country pairs with co-authored papers |
-| GET | `/works/institutions/:id` | Institution detail (type, homepage, ROR, coordinates, totals) |
+| GET | `/works/institutions/:id` | Institution detail (type, homepage, ROR, coordinates, work/citation/author totals) |
 | GET | `/works/institutions/:id/works` | Works of an institution |
 | GET | `/works/institutions/:id/authors` | Authors of an institution |
 | GET | `/works/institutions/:id/collaborators` | Institutions it co-authors with most |
@@ -110,19 +110,17 @@ npx ts-node src/scripts/fetch-institution-coords.ts --importer-out institutions.
 It reads `TRINO_*` from `.env`; `OPENALEX_API_KEY` is optional. Commit the
 updated JSON and rebuild the image.
 
-`/works/institutions/map`'s GeoJSON properties carry `workCount`, `authorCount`,
-`citationCount`, and `citationsPerWork` (citations ÷ works, the bibliometric
-impact measure) separately, alongside a combined `score` — the frontend encodes
-each metric independently (bar footprint/height/color) rather than relying on
-one blended number. The zoom → max-markers LOD cutoff (`maxCount` in
-`common/geo.util.ts`) is a smooth exponential in zoom, not a hand-picked step
-function, matching how map zoom itself is already a log2 scale of resolution.
+`/works/institutions/map` takes no parameters and returns all located
+institutions in one response, ranked biggest first. Properties: `workCount`,
+`authorCount`, `citationCount`, `citationsPerWork` (citations ÷ works), `rank`
+(0 = biggest) and `countryCode`. The frontend does the zoom-based level of
+detail from `rank`, so the response is the same for every view and stays cached.
 
 ### Auth
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/auth/register` | Create an account and email a confirmation link (no session until confirmed) |
+| POST | `/auth/register` | Create an account (`email`, `password`, optional `name`) and email a confirmation link (no session until confirmed) |
 | POST | `/auth/verify-email` | Confirm the email from that link, then auto-login |
 | POST | `/auth/resend-verification` | Send a new confirmation link |
 | POST | `/auth/login` | Log in and start a session |

@@ -67,7 +67,7 @@ export class AuthController {
     summary: 'Create an account and email a verification link (no session until verified)',
   })
   async register(@Body() dto: RegisterDto): Promise<{ verificationRequired: true; email: string }> {
-    const user = await this.auth.register(dto.email, dto.password);
+    const user = await this.auth.register(dto.email, dto.password, dto.name);
     return { verificationRequired: true, email: user.email };
   }
 

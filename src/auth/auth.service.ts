@@ -47,12 +47,12 @@ export class AuthService {
     this.googleClient = new OAuth2Client(this.config.get<string>('GOOGLE_CLIENT_ID'));
   }
 
-  async register(email: string, password: string): Promise<User> {
+  async register(email: string, password: string, name?: string): Promise<User> {
     const existing = await this.users.findByEmail(email);
     if (existing) throw new ConflictException('Email already registered');
 
     const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-    const user = await this.users.create(email, passwordHash);
+    const user = await this.users.create(email, passwordHash, name);
     await this.sendVerification(user.id, user.email);
     return user;
   }

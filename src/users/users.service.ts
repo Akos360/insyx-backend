@@ -25,8 +25,12 @@ export class UsersService {
     return this.users.findOneBy({ id });
   }
 
-  create(email: string, passwordHash: string): Promise<User> {
-    const user = this.users.create({ email: email.trim().toLowerCase(), passwordHash });
+  create(email: string, passwordHash: string, name?: string): Promise<User> {
+    const user = this.users.create({
+      email: email.trim().toLowerCase(),
+      passwordHash,
+      name: name ?? null,
+    });
     return this.save(user);
   }
 

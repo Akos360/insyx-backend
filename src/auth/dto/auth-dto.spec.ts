@@ -39,6 +39,35 @@ describe('RegisterDto', () => {
     expect((await validate(dto)).length).toBeGreaterThan(0);
   });
 
+  it('trims an optional name', async () => {
+    const dto = plainToInstance(RegisterDto, {
+      email: 'a@b.com',
+      password: 'a-long-enough-password',
+      name: '  Jane Doe  ',
+    });
+    expect(await validate(dto)).toHaveLength(0);
+    expect(dto.name).toBe('Jane Doe');
+  });
+
+  it('treats a whitespace-only name as absent', async () => {
+    const dto = plainToInstance(RegisterDto, {
+      email: 'a@b.com',
+      password: 'a-long-enough-password',
+      name: '   ',
+    });
+    expect(await validate(dto)).toHaveLength(0);
+    expect(dto.name).toBeUndefined();
+  });
+
+  it('rejects a name over 100 characters', async () => {
+    const dto = plainToInstance(RegisterDto, {
+      email: 'a@b.com',
+      password: 'a-long-enough-password',
+      name: 'x'.repeat(101),
+    });
+    expect((await validate(dto)).length).toBeGreaterThan(0);
+  });
+
   it('accepts an empty/omitted honeypot field', async () => {
     const dto = plainToInstance(RegisterDto, {
       email: 'a@b.com',
