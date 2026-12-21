@@ -24,6 +24,8 @@ const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
 const VERIFY_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 // Error code the frontend matches to offer "resend the verification email".
 export const EMAIL_NOT_VERIFIED = 'EMAIL_NOT_VERIFIED';
+// Error code the frontend matches to ask a new Google user to accept the terms first.
+export const TERMS_REQUIRED = 'TERMS_REQUIRED';
 
 function hashToken(rawToken: string): string {
   return createHash('sha256').update(rawToken).digest('hex');
@@ -137,7 +139,7 @@ export class AuthService {
     return { ...user, passwordHash, emailVerified: true };
   }
 
-  async loginWithGoogle(idToken: string): Promise<User> {
+  async loginWithGoogle(idToken: string, acceptTerms?: boolean): Promise<User> {
     const ticket = await this.googleClient
       .verifyIdToken({ idToken, audience: this.config.get<string>('GOOGLE_CLIENT_ID') })
       .catch(() => {
@@ -171,6 +173,13 @@ export class AuthService {
       };
     }
 
+    // Only a new account needs consent; existing ones log in as before.
+    if (acceptTerms !== true) {
+      throw new BadRequestException({
+        message: 'Accept the terms of service and privacy policy to create an account.',
+        code: TERMS_REQUIRED,
+      });
+    }
     return this.users.createFromGoogle(email, googleId);
   }
 

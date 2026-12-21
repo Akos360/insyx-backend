@@ -1,6 +1,7 @@
 import * as bcrypt from 'bcryptjs';
-import { QueryFailedError, type Repository } from 'typeorm';
+import { IsNull, LessThan, QueryFailedError, type Repository } from 'typeorm';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { Research } from '../research/research.entity';
 import { User } from './user.entity';
 import { UsersService } from './users.service';
 
@@ -12,6 +13,7 @@ describe('UsersService', () => {
     update: jest.Mock;
     delete: jest.Mock;
   };
+  let researches: { find: jest.Mock };
   let service: UsersService;
 
   beforeEach(() => {
@@ -27,7 +29,11 @@ describe('UsersService', () => {
       update: jest.fn(),
       delete: jest.fn(),
     };
-    service = new UsersService(repo as unknown as Repository<User>);
+    researches = { find: jest.fn().mockResolvedValue([]) };
+    service = new UsersService(
+      repo as unknown as Repository<User>,
+      researches as unknown as Repository<Research>,
+    );
   });
 
   it('findByEmail lower-cases the lookup email', async () => {
@@ -41,6 +47,7 @@ describe('UsersService', () => {
       email: 'person@example.com',
       passwordHash: 'hash',
       name: null,
+      termsAcceptedAt: expect.any(Date),
     });
     expect(user.email).toBe('person@example.com');
   });
@@ -51,6 +58,7 @@ describe('UsersService', () => {
       email: 'person@example.com',
       passwordHash: 'hash',
       name: 'Jane Doe',
+      termsAcceptedAt: expect.any(Date),
     });
   });
 
@@ -86,6 +94,7 @@ describe('UsersService', () => {
       passwordHash: null,
       googleId: 'google-sub',
       emailVerified: true,
+      termsAcceptedAt: expect.any(Date),
     });
   });
 
@@ -183,5 +192,32 @@ describe('UsersService', () => {
     await expect(service.updateProfile('user-1', { name: 'Alex' })).rejects.toBeInstanceOf(
       ConflictException,
     );
+  });
+
+  it('deletes only never-verified password accounts older than the cutoff', async () => {
+    const cutoff = new Date('2026-01-01T00:00:00Z');
+    repo.delete.mockResolvedValue({ affected: 2 });
+    await expect(service.deleteUnverifiedBefore(cutoff)).resolves.toBe(2);
+    expect(repo.delete).toHaveBeenCalledWith({
+      emailVerified: false,
+      googleId: IsNull(),
+      createdAt: LessThan(cutoff),
+      updatedAt: LessThan(cutoff),
+    });
+    repo.delete.mockResolvedValue({});
+    await expect(service.deleteUnverifiedBefore(cutoff)).resolves.toBe(0);
+  });
+
+  it('exportData loads only the owner researches and 404s for a missing user', async () => {
+    repo.findOneBy.mockResolvedValue(null);
+    await expect(service.exportData('gone')).rejects.toBeInstanceOf(NotFoundException);
+
+    repo.findOneBy.mockResolvedValue({ id: 'user-1', googleId: null });
+    const data = await service.exportData('user-1');
+    expect(researches.find).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: 'user-1' } }),
+    );
+    expect(data.account.googleLinked).toBe(false);
+    expect(data.researches).toEqual([]);
   });
 });

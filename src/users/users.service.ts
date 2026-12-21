@@ -6,7 +6,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { QueryFailedError, Repository } from 'typeorm';
+import { IsNull, LessThan, QueryFailedError, Repository } from 'typeorm';
+import { Research } from '../research/research.entity';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import { User } from './user.entity';
 
@@ -15,6 +16,8 @@ export class UsersService {
   constructor(
     @InjectRepository(User)
     private readonly users: Repository<User>,
+    @InjectRepository(Research)
+    private readonly researches: Repository<Research>,
   ) {}
 
   findByEmail(email: string): Promise<User | null> {
@@ -30,6 +33,8 @@ export class UsersService {
       email: email.trim().toLowerCase(),
       passwordHash,
       name: name ?? null,
+      // RegisterDto only lets a request through with acceptTerms === true.
+      termsAcceptedAt: new Date(),
     });
     return this.save(user);
   }
@@ -44,6 +49,8 @@ export class UsersService {
       passwordHash: null,
       googleId,
       emailVerified: true,
+      // AuthService only creates a Google account with acceptTerms === true.
+      termsAcceptedAt: new Date(),
     });
     return this.save(user);
   }
@@ -138,6 +145,63 @@ export class UsersService {
     await this.getProfile(userId);
     await this.updateProfile(userId, input);
     return this.getProfile(userId);
+  }
+
+  // GDPR export: explicit projection, never credentials, token hashes or the token version.
+  async exportData(userId: string) {
+    const user = await this.findById(userId);
+    if (!user) throw new NotFoundException('User not found');
+    const researches = await this.researches.find({
+      where: { userId },
+      relations: { items: true, shares: { user: true } },
+      order: { createdAt: 'ASC' },
+    });
+    return {
+      exportedAt: new Date(),
+      account: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        affiliation: user.affiliation,
+        avatarUrl: user.avatarUrl,
+        emailVerified: user.emailVerified,
+        googleLinked: user.googleId !== null,
+        termsAcceptedAt: user.termsAcceptedAt,
+        createdAt: user.createdAt,
+        updatedAt: user.updatedAt,
+      },
+      researches: researches.map((r) => ({
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        notes: r.notes,
+        filters: r.filters,
+        frozenAt: r.frozenAt,
+        frozenIds: r.frozenIds,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        items: (r.items ?? []).map((i) => ({
+          kind: i.kind,
+          refId: i.refId,
+          label: i.label,
+          note: i.note,
+          addedAt: i.addedAt,
+        })),
+        sharedWith: (r.shares ?? []).flatMap((s) => (s.user ? [s.user.email] : [])),
+      })),
+    };
+  }
+
+  // Never-confirmed password signups past the cutoff; research, items and shares cascade.
+  // updatedAt too: an email change resets verification, so it restarts the clock for that account.
+  async deleteUnverifiedBefore(cutoff: Date): Promise<number> {
+    const result = await this.users.delete({
+      emailVerified: false,
+      googleId: IsNull(),
+      createdAt: LessThan(cutoff),
+      updatedAt: LessThan(cutoff),
+    });
+    return result.affected ?? 0;
   }
 
   async incrementTokenVersion(userId: string): Promise<void> {

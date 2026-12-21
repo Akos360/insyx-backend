@@ -120,7 +120,7 @@ detail from `rank`, so the response is the same for every view and stays cached.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/auth/register` | Create an account (`email`, `password`, optional `name`) and email a confirmation link (no session until confirmed) |
+| POST | `/auth/register` | Create an account (`email`, `password`, `acceptTerms: true`, optional `name`) and email a confirmation link (no session until confirmed) |
 | POST | `/auth/verify-email` | Confirm the email from that link, then auto-login |
 | POST | `/auth/resend-verification` | Send a new confirmation link |
 | POST | `/auth/login` | Log in and start a session |
@@ -131,7 +131,7 @@ detail from `rank`, so the response is the same for every view and stays cached.
 | PATCH | `/auth/me` | Update name/email/affiliation and/or change password (requires auth) |
 | POST | `/auth/forgot-password` | Request a password-reset link |
 | POST | `/auth/reset-password` | Set a new password from a reset link, then auto-login |
-| POST | `/auth/google` | Log in or register via a Google ID token |
+| POST | `/auth/google` | Log in or register via a Google ID token (`idToken`; `acceptTerms: true` needed only when it creates a new account, else 400 `code: TERMS_REQUIRED`) |
 
 Interactive docs available at `http://127.0.0.1:3000/api` when the server is running.
 
@@ -140,6 +140,7 @@ Interactive docs available at `http://127.0.0.1:3000/api` when the server is run
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/users/me` | Current user's profile, without credentials or Google identifiers |
+| GET | `/users/me/export` | Download the account and every owned research (filters, notes, frozen state, items, share recipients) as `insyx-data.json` (GDPR; 5 req/min) |
 | PATCH | `/users/me` | Update name, email, affiliation, or avatar URL |
 | DELETE | `/users/me` | Delete the current account and its research, then clear session cookies (204). Body: `password` (or `email` for Google-only accounts) |
 
@@ -179,6 +180,9 @@ once: `docker exec postgres psql -U <user> -d postgres -c "CREATE DATABASE insyx
 and the same for `002_users_auth_compat.sql`.
 
 `emailVerified` starts false for accounts whose verification status is unknown. `lastLoginAt` is nullable and unused for now.
+`termsAcceptedAt` records when a new account accepted the terms (register and new Google accounts); older accounts keep null.
+
+Retention: accounts whose email is still unverified 30 days after creation (and after their last update) are deleted, with their research, at startup and then every 24 h (`AccountRetentionService`). Google accounts are verified, so never affected.
 
 
 ## Authentication
@@ -196,7 +200,7 @@ Required env vars (see `.env.example`): `JWT_SECRET`, `FRONTEND_URL` (used to bu
 ## Security
 
 - Login required: every `/v1/works/*` route needs a valid session (`AuthGuard` on `WorksController`); only `/v1/works/health` is public (`@Public()`), for monitoring.
-- Rate limiting: 300 req/min globally, tightened to 5 req/min on `/auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/google`, `/auth/verify-email`, `/auth/resend-verification`
+- Rate limiting: 300 req/min globally, tightened to 5 req/min on `/users/me/export`, `/auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/google`, `/auth/verify-email`, `/auth/resend-verification`
 - `helmet` security headers (CSP relaxed only for Swagger UI's own inline scripts/styles at `/api`)
 - Forced HTTPS behind a reverse proxy (`x-forwarded-proto`-aware; doesn't break unproxied local dev)
 - All Trino queries are built with explicit string-escaping (`trino-client` has no parameterized-query API) — covered by a dedicated SQL-injection regression suite (`works.service.spec.ts`)
@@ -219,7 +223,8 @@ insyx-backend/
 │   ├── users/                  # application accounts and current-user profile APIs
 │   │   ├── user.entity.ts
 │   │   ├── users.service.ts
-│   │   ├── users.controller.ts # GET/PATCH/DELETE /users/me
+│   │   ├── users.controller.ts # GET/PATCH/DELETE /users/me, GET /users/me/export
+│   │   ├── account-retention.service.ts # daily purge of never-verified accounts
 │   │   ├── users.module.ts
 │   │   └── dto/
 │   ├── works/                  # every bibliometric endpoint, backed by the Trino lakehouse
@@ -319,6 +324,10 @@ Known gaps at this stage:
 - The **MapTiler** key in the frontend `.env` must allow the server's address if the key
   is domain-restricted.
 
+## Releases
+
+The version lives in `package.json` (SemVer, bumped per thesis milestone: `0.2.0` = DP2). Push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`) on a commit that passed CI; `.github/workflows/release.yml` checks the tag matches `package.json` and creates a GitHub release with generated notes and the source ZIP.
+
 ## Run Without Docker
 
 ```bash
@@ -337,9 +346,11 @@ The old Postgres seed/import scripts (`import-data.ts`, `seed-sample-data.ts`) n
 ## Tests
 
 ```bash
-npm run test          # unit tests — SQL-injection regression suite, DTO validation, auth service/guard, middleware
-npm run test:cov      # coverage report
+npm run test          # unit + integration tests (SQL injection, DTO validation, auth, research ownership/sharing)
+npm run test:cov      # same, with a coverage report in coverage/ (gitignored)
 ```
+
+`test:cov` fails when global coverage drops below `coverageThreshold` in `package.json`; CI runs it on every push/PR, after `npm audit --omit=dev --audit-level=high` (production deps, high+ only), a licence check (production deps must have a permissive licence) and a gitleaks scan of the whole git history for committed secrets. Dependabot (`.github/dependabot.yml`) proposes npm and GitHub Actions updates weekly. `main.ts`, `migrations/` and `scripts/` are left out of coverage. The `*.integration.spec.ts` files run real controllers through `AuthGuard` and `ValidationPipe` with supertest, faking only the database, Trino and Google.
 
 For local non-Docker backend runs against a host-based Trino, set:
 

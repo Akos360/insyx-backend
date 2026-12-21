@@ -5,6 +5,7 @@ import { WorksModule } from './works/works.module';
 import { AuthModule } from './auth/auth.module';
 import { TrinoService } from './database/trino.service';
 import { User } from './users/user.entity';
+import { Research } from './research/research.entity';
 import { ConfigModule } from '@nestjs/config';
 
 // Catches module wiring mistakes that unit tests (which hand-build their
@@ -23,6 +24,8 @@ describe('module wiring', () => {
       .overrideProvider(TrinoService)
       .useValue({ query: jest.fn().mockResolvedValue([]), health: jest.fn() })
       .overrideProvider(getRepositoryToken(User))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(Research))
       .useValue({})
       .compile();
     expect(moduleRef.get(WorksController)).toBeDefined();

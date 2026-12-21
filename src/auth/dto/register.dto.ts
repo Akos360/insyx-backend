@@ -1,5 +1,13 @@
 import { Transform } from 'class-transformer';
-import { IsEmail, IsEmpty, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  Equals,
+  IsEmail,
+  IsEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class RegisterDto {
   @IsEmail()
@@ -19,6 +27,10 @@ export class RegisterDto {
   @IsString()
   @MaxLength(100)
   name?: string;
+
+  // Exactly true: no implicit conversion, so "true" or 1 is rejected too.
+  @Equals(true, { message: 'You must accept the terms of service and privacy policy' })
+  acceptTerms: true;
 
   // Honeypot: hidden via CSS on the frontend, so any value here means a bot filled it.
   @IsOptional()

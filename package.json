@@ -1,6 +1,6 @@
 {
   "name": "insyx-backend",
-  "version": "0.0.1",
+  "version": "0.2.0",
   "description": "",
   "author": "",
   "private": true,
@@ -91,9 +91,20 @@
       "node_modules/(?!(@nestjs/cache-manager|cache-manager|keyv)/)"
     ],
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "**/*.(t|j)s",
+      "!main.ts",
+      "!migrations/**",
+      "!scripts/**"
     ],
     "coverageDirectory": "../coverage",
+    "coverageThreshold": {
+      "global": {
+        "statements": 85,
+        "branches": 74,
+        "functions": 73,
+        "lines": 86
+      }
+    },
     "testEnvironment": "node"
   }
 }

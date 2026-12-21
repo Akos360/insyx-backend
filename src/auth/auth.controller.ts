@@ -207,7 +207,7 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthUserResponse> {
-    const user = await this.auth.loginWithGoogle(dto.idToken);
+    const user = await this.auth.loginWithGoogle(dto.idToken, dto.acceptTerms);
     const { accessToken, refreshToken } = await this.auth.issueTokens(user);
     setAuthCookies(req, res, accessToken, refreshToken);
     return { id: user.id, email: user.email, name: user.name, affiliation: user.affiliation };

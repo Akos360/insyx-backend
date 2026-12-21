@@ -62,6 +62,9 @@ export class Research {
   @OneToMany(() => ResearchItem, (item) => item.research)
   items?: ResearchItem[];
 
+  @OneToMany(() => ResearchShare, (share) => share.research)
+  shares?: ResearchShare[];
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
@@ -109,7 +112,7 @@ export class ResearchShare {
   @PrimaryColumn({ type: 'uuid' })
   userId: string;
 
-  @ManyToOne(() => Research, { onDelete: 'CASCADE' })
+  @ManyToOne(() => Research, (r) => r.shares, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'researchId' })
   research?: Research;
 

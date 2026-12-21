@@ -11,6 +11,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import type { AccessTokenPayload } from '../auth/auth.types';
@@ -31,6 +32,15 @@ export class UsersController {
   @ApiOperation({ summary: 'Get the current user profile' })
   me(@Req() req: AuthenticatedRequest) {
     return this.users.getProfile(req.user.sub);
+  }
+
+  // Same tight limit as the auth routes: the export reads every research of the account.
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Get('me/export')
+  @ApiOperation({ summary: 'Download all data of the current account as a JSON file (GDPR)' })
+  export(@Req() req: AuthenticatedRequest, @Res({ passthrough: true }) res: Response) {
+    res.setHeader('Content-Disposition', 'attachment; filename="insyx-data.json"');
+    return this.users.exportData(req.user.sub);
   }
 
   @Patch('me')

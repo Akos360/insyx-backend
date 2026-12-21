@@ -12,6 +12,7 @@ import { EmailVerification1791450000002 } from './migrations/1791450000002-Email
 import { CreateResearch1791450000003 } from './migrations/1791450000003-CreateResearch';
 import { ResearchFreezeShare1791450000004 } from './migrations/1791450000004-ResearchFreezeShare';
 import { UserTokenVersion1791450000005 } from './migrations/1791450000005-UserTokenVersion';
+import { UserTermsAccepted1791450000006 } from './migrations/1791450000006-UserTermsAccepted';
 import { Research, ResearchItem, ResearchShare } from './research/research.entity';
 import { ResearchModule } from './research/research.module';
 
@@ -38,6 +39,7 @@ import { ResearchModule } from './research/research.module';
           CreateResearch1791450000003,
           ResearchFreezeShare1791450000004,
           UserTokenVersion1791450000005,
+          UserTermsAccepted1791450000006,
         ],
         migrationsRun: true,
         synchronize: false,

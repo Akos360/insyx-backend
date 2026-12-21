@@ -56,6 +56,10 @@ export class User {
   @Column({ type: 'int', default: 0 })
   tokenVersion: number;
 
+  // Null for accounts created before terms acceptance was recorded.
+  @Column({ type: 'timestamptz', nullable: true })
+  termsAcceptedAt: Date | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

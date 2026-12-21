@@ -20,13 +20,24 @@ describe('AuthController', () => {
       revokeByRefreshToken: jest.fn(),
       refreshAccessToken: jest.fn().mockResolvedValue('acc2'),
       me: jest.fn().mockResolvedValue(user),
+      verifyEmail: jest.fn().mockResolvedValue(user),
+      resetPassword: jest.fn().mockResolvedValue({ ...user, passwordHash: 'h' }),
+      resendVerification: jest.fn(),
+      requestPasswordReset: jest.fn(),
+      updateProfile: jest.fn().mockResolvedValue(user),
+      revokeRefreshTokens: jest.fn(),
     };
     controller = new AuthController(auth as unknown as AuthService);
     res = { cookie: jest.fn(), clearCookie: jest.fn() };
   });
 
   it('register passes email, password and name, and starts no session', async () => {
-    const body = await controller.register({ email: 'a@b.com', password: 'pw', name: 'Jane' });
+    const body = await controller.register({
+      email: 'a@b.com',
+      password: 'pw',
+      name: 'Jane',
+      acceptTerms: true,
+    });
     expect(auth.register).toHaveBeenCalledWith('a@b.com', 'pw', 'Jane');
     expect(body).toEqual({ verificationRequired: true, email: 'a@b.com' });
     expect(auth.issueTokens).not.toHaveBeenCalled();
@@ -75,5 +86,44 @@ describe('AuthController', () => {
     const r = Object.assign(req(), { user: { sub: 'u1' } });
     expect(await controller.me(r as never)).toEqual(user);
     expect(auth.me).toHaveBeenCalledWith('u1');
+  });
+
+  it.each([
+    [
+      'verifyEmail',
+      () => controller.verifyEmail({ token: 't' }, req(), res as unknown as Response),
+    ],
+    [
+      'resetPassword',
+      () =>
+        controller.resetPassword(
+          { token: 't', newPassword: 'pw' },
+          req(),
+          res as unknown as Response,
+        ),
+    ],
+  ])('%s starts a session and returns only public fields', async (_, call) => {
+    expect(await call()).toEqual(user);
+    expect(res.cookie).toHaveBeenCalledWith('access_token', 'acc', expect.any(Object));
+    expect(res.cookie).toHaveBeenCalledWith(
+      'refresh_token',
+      'ref',
+      expect.objectContaining({ path: REFRESH_COOKIE_PATH }),
+    );
+  });
+
+  it('resend-verification and forgot-password answer the same whatever the email', async () => {
+    const a = await controller.resendVerification({ email: 'x@y.z' });
+    const b = await controller.forgotPassword({ email: 'x@y.z' });
+    expect(auth.resendVerification).toHaveBeenCalledWith('x@y.z');
+    expect(auth.requestPasswordReset).toHaveBeenCalledWith('x@y.z');
+    expect(a.message).toMatch(/^If that account/);
+    expect(b.message).toMatch(/^If that email/);
+  });
+
+  it('updateMe updates the session user', async () => {
+    const r = Object.assign(req(), { user: { sub: 'u1' } });
+    await controller.updateMe(r as never, { name: 'New' });
+    expect(auth.updateProfile).toHaveBeenCalledWith('u1', { name: 'New' });
   });
 });

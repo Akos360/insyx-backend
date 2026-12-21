@@ -38,6 +38,7 @@ function makeUser(overrides: Partial<User> = {}): User {
     resetTokenExpiresAt: null,
     verifyTokenHash: null,
     verifyTokenExpiresAt: null,
+    termsAcceptedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -454,10 +455,28 @@ describe('AuthService', () => {
         makeUser({ email: 'new@example.com', googleId: 'google-sub-3' }),
       );
 
-      const user = await service.loginWithGoogle('a-valid-id-token');
+      const user = await service.loginWithGoogle('a-valid-id-token', true);
       expect(users.createFromGoogle).toHaveBeenCalledWith('new@example.com', 'google-sub-3');
       expect(user.email).toBe('new@example.com');
     });
+
+    it.each([undefined, false])(
+      'refuses to create a new account with acceptTerms %s (TERMS_REQUIRED)',
+      async (acceptTerms) => {
+        mockGooglePayload({ sub: 'google-sub-7', email: 'new@example.com', email_verified: true });
+        users.findByGoogleId.mockResolvedValue(null);
+        users.findByEmail.mockResolvedValue(null);
+
+        const error = await service
+          .loginWithGoogle('a-valid-id-token', acceptTerms)
+          .catch((e) => e);
+        expect(error).toBeInstanceOf(BadRequestException);
+        expect((error as BadRequestException).getResponse()).toMatchObject({
+          code: 'TERMS_REQUIRED',
+        });
+        expect(users.createFromGoogle).not.toHaveBeenCalled();
+      },
+    );
 
     it('rejects an unverified email', async () => {
       mockGooglePayload({

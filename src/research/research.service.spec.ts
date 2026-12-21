@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { ResearchService, normalizeFilters } from './research.service';
+import { RESEARCH_SERIES, ResearchService, normalizeFilters } from './research.service';
 import type { WorksService } from '../works/works.service';
 
 // Hand-built mocks, matching the repo's test style (see CLAUDE.md "Testing convention").
@@ -29,6 +29,16 @@ function makeService() {
   };
   const works = {
     statsByYear: jest.fn(async () => []),
+    statsByField: jest.fn(async () => []),
+    statsByType: jest.fn(async () => []),
+    statsByCountry: jest.fn(async () => []),
+    scatterSample: jest.fn(async () => []),
+    oaRatioByYear: jest.fn(async () => []),
+    typePeriodStats: jest.fn(async () => []),
+    apcByPublisher: jest.fn(async () => []),
+    citationsByApcBand: jest.fn(async () => []),
+    topicTrends: jest.fn(async () => []),
+    emergingTopics: jest.fn(async () => []),
     poolWorks: jest.fn(async () => ({ total: 0, items: [] })),
     poolInstitutions: jest.fn(async () => []),
     poolIds: jest.fn(async () => [] as string[]),
@@ -157,6 +167,61 @@ describe('ResearchService freeze and share', () => {
     await expect(service.share('u1', 'r1', 'me@example.test')).rejects.toBeInstanceOf(
       BadRequestException,
     );
+  });
+});
+
+describe('ResearchService series and shares', () => {
+  const method: Record<(typeof RESEARCH_SERIES)[number], string> = {
+    'by-year': 'statsByYear',
+    'by-field': 'statsByField',
+    'by-type': 'statsByType',
+    'by-country': 'statsByCountry',
+    scatter: 'scatterSample',
+    'oa-ratio': 'oaRatioByYear',
+    'type-period': 'typePeriodStats',
+    apc: 'apcByPublisher',
+    'apc-citations': 'citationsByApcBand',
+    'topic-trends': 'topicTrends',
+    'emerging-topics': 'emergingTopics',
+  };
+
+  it.each(RESEARCH_SERIES)('series %s calls its WorksService method with the pool', async (s) => {
+    const { service, researches, works } = makeService();
+    researches.findOne.mockResolvedValue(mine);
+    await service.stats('u1', 'r1', s, { limit: 50, periods: '2000-2010' });
+    const fn = (works as unknown as Record<string, jest.Mock>)[method[s]];
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(fn.mock.calls[0][0]).toMatchObject({ pool: { ids: [], filters: { field: 'AI' } } });
+  });
+
+  it('lists shares with the account email and name', async () => {
+    const { service, researches, shares } = makeService();
+    researches.findOne.mockResolvedValue(mine);
+    const at = new Date();
+    shares.find.mockResolvedValue([
+      { userId: 'u2', user: { email: 'b@example.test', name: 'B' }, createdAt: at },
+      { userId: 'u3', createdAt: at },
+    ] as never);
+    await expect(service.listShares('u1', 'r1')).resolves.toEqual([
+      { userId: 'u2', email: 'b@example.test', name: 'B', createdAt: at },
+      { userId: 'u3', email: '', name: null, createdAt: at },
+    ]);
+  });
+
+  it('unshare deletes only that recipient of that research', async () => {
+    const { service, researches, shares } = makeService();
+    researches.findOne.mockResolvedValue(mine);
+    await service.unshare('u1', 'r1', 'u2');
+    expect(shares.delete).toHaveBeenCalledWith({ researchId: 'r1', userId: 'u2' });
+  });
+
+  it('a missing item is a 404, and removing a non-work item ignores the freeze', async () => {
+    const { service, researches, items } = makeService();
+    researches.findOne.mockResolvedValue({ ...mine, frozenIds: ['W1'] });
+    items.findOne.mockResolvedValueOnce(null);
+    await expect(service.removeItem('u1', 'r1', 'i9')).rejects.toBeInstanceOf(NotFoundException);
+    items.findOne.mockResolvedValueOnce({ id: 'i1', kind: 'author' });
+    await expect(service.removeItem('u1', 'r1', 'i1')).resolves.toEqual({ success: true });
   });
 });
 

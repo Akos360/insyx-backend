@@ -13,6 +13,7 @@ describe('RegisterDto', () => {
     const dto = plainToInstance(RegisterDto, {
       email: 'a@b.com',
       password: 'a-long-enough-password',
+      acceptTerms: true,
     });
     expect(await validate(dto)).toHaveLength(0);
   });
@@ -21,6 +22,7 @@ describe('RegisterDto', () => {
     const dto = plainToInstance(RegisterDto, {
       email: 'not-an-email',
       password: 'a-long-enough-password',
+      acceptTerms: true,
     });
     expect((await validate(dto)).length).toBeGreaterThan(0);
   });
@@ -34,6 +36,7 @@ describe('RegisterDto', () => {
     const dto = plainToInstance(RegisterDto, {
       email: 'a@b.com',
       password: 'a-long-enough-password',
+      acceptTerms: true,
       website: 'https://spam.example.com',
     });
     expect((await validate(dto)).length).toBeGreaterThan(0);
@@ -43,6 +46,7 @@ describe('RegisterDto', () => {
     const dto = plainToInstance(RegisterDto, {
       email: 'a@b.com',
       password: 'a-long-enough-password',
+      acceptTerms: true,
       name: '  Jane Doe  ',
     });
     expect(await validate(dto)).toHaveLength(0);
@@ -53,6 +57,7 @@ describe('RegisterDto', () => {
     const dto = plainToInstance(RegisterDto, {
       email: 'a@b.com',
       password: 'a-long-enough-password',
+      acceptTerms: true,
       name: '   ',
     });
     expect(await validate(dto)).toHaveLength(0);
@@ -63,6 +68,7 @@ describe('RegisterDto', () => {
     const dto = plainToInstance(RegisterDto, {
       email: 'a@b.com',
       password: 'a-long-enough-password',
+      acceptTerms: true,
       name: 'x'.repeat(101),
     });
     expect((await validate(dto)).length).toBeGreaterThan(0);
@@ -72,6 +78,7 @@ describe('RegisterDto', () => {
     const dto = plainToInstance(RegisterDto, {
       email: 'a@b.com',
       password: 'a-long-enough-password',
+      acceptTerms: true,
       website: '',
     });
     expect(await validate(dto)).toHaveLength(0);

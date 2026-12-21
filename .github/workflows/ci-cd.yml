@@ -24,6 +24,8 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history for the secret scan
 
       - uses: actions/setup-node@v4
         with:
@@ -32,6 +34,18 @@ jobs:
 
       - run: npm ci
 
+      # Production deps only, high+ severity: known moderate dev-tool advisories don't block.
+      - name: Dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
+      # Production deps must be permissive or font licences; copyleft or unknown licences fail the build.
+      - name: Licence check
+        run: npx --yes license-checker-rseidelsohn@4.4.2 --production --excludePrivatePackages --onlyAllow "MIT;MIT-0;ISC;0BSD;BSD-2-Clause;BSD-3-Clause;Apache-2.0;BlueOak-1.0.0;PSF-2.0;Python-2.0;OFL-1.1;CC0-1.0;CC-BY-4.0;Unlicense" --summary
+
+      # Scans the whole git history for committed keys and tokens.
+      - name: Secret scan
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 git /repo --no-banner --redact
+
       # Not `npm run lint`: that one runs with --fix.
       - name: Lint
         run: npx eslint "{src,apps,libs,test}/**/*.ts"
@@ -39,8 +53,9 @@ jobs:
       - name: Type check (including tests)
         run: npx tsc --noEmit -p tsconfig.json
 
-      - name: Unit tests
-        run: npm test -- --ci
+      # Fails below the coverageThreshold in package.json.
+      - name: Tests with coverage gate
+        run: npm run test:cov -- --ci
 
       - name: Build
         run: npm run build
