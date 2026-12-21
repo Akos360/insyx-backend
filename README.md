@@ -350,7 +350,7 @@ npm run test          # unit + integration tests (SQL injection, DTO validation,
 npm run test:cov      # same, with a coverage report in coverage/ (gitignored)
 ```
 
-`test:cov` fails when global coverage drops below `coverageThreshold` in `package.json`; CI runs it on every push/PR, after `npm audit --omit=dev --audit-level=high` (production deps, high+ only), a licence check (production deps must have a permissive licence) and a gitleaks scan of the whole git history for committed secrets. Dependabot (`.github/dependabot.yml`) proposes npm and GitHub Actions updates weekly. `main.ts`, `migrations/` and `scripts/` are left out of coverage. The `*.integration.spec.ts` files run real controllers through `AuthGuard` and `ValidationPipe` with supertest, faking only the database, Trino and Google.
+`test:cov` fails when global coverage drops below `coverageThreshold` in `package.json`; CI runs it on every push/PR, after `npm audit --omit=dev --audit-level=high` (production deps, high+ only), a licence check (production deps must have a permissive licence) and a gitleaks scan of the whole git history for committed secrets. Dependency updates are done by hand; GitHub Dependabot alerts (no automatic PRs) flag vulnerable packages. `main.ts`, `migrations/` and `scripts/` are left out of coverage. The `*.integration.spec.ts` files run real controllers through `AuthGuard` and `ValidationPipe` with supertest, faking only the database, Trino and Google.
 
 For local non-Docker backend runs against a host-based Trino, set:
 
